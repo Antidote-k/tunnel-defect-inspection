@@ -1,0 +1,409 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>地铁多领域病害综合智能巡检系统</title>
+<link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+
+<div class="app-layout">
+
+<!-- Sidebar -->
+<aside class="sidebar">
+    <div class="sidebar-header">
+        <div class="logo">
+            <div class="logo-icon">🚇</div>
+            <div>
+                <div>病害巡检系统</div>
+            </div>
+        </div>
+        <div class="subtitle">地铁多领域病害综合智能检测平台</div>
+    </div>
+
+    <nav class="sidebar-nav">
+        <button class="nav-item active" data-tab="detect" onclick="switchTab('detect')">
+            <span class="icon">📷</span> 图片检测
+        </button>
+        <button class="nav-item" data-tab="camera" onclick="switchTab('camera')">
+            <span class="icon">📹</span> 实时摄像头
+        </button>
+        <button class="nav-item" data-tab="video" onclick="switchTab('video')">
+            <span class="icon">🎬</span> 视频分析
+        </button>
+        <button class="nav-item" data-tab="train" onclick="switchTab('train')">
+            <span class="icon">🧠</span> 模型训练
+        </button>
+    </nav>
+
+    <div class="sidebar-footer">
+        <div class="model-status">
+            <div class="row">
+                <span>TDDNet 检测</span>
+                <span><span class="dot on" id="dotTddnet"></span> 就绪</span>
+            </div>
+            <div class="row">
+                <span>TLCNet 分类</span>
+                <span><span class="dot on" id="dotTlcnet"></span> 就绪</span>
+            </div>
+        </div>
+    </div>
+</aside>
+
+<!-- Main -->
+<main class="main">
+    <header class="topbar">
+        <h2 id="pageTitle">图片检测</h2>
+        <div class="actions">
+            <span id="trainStatus" style="font-size:13px;color:var(--text2)"></span>
+            <button class="btn btn-ghost" onclick="location.reload()">🔄 刷新</button>
+        </div>
+    </header>
+
+    <div class="content">
+
+    <!-- ============ 图片检测 ============ -->
+    <div class="panel active" id="panel-detect">
+        <div class="stats-grid">
+            <div class="stat-card">
+                <div class="icon-box blue">📷</div>
+                <div>
+                    <div class="label">支持的输入</div>
+                    <div class="value">JPG / PNG / BMP</div>
+                </div>
+            </div>
+            <div class="stat-card">
+                <div class="icon-box green">🔍</div>
+                <div>
+                    <div class="label">检测模型</div>
+                    <div class="value">TDDNet</div>
+                </div>
+            </div>
+            <div class="stat-card">
+                <div class="icon-box blue">🧠</div>
+                <div>
+                    <div class="label">细分类模型</div>
+                    <div class="value">TLCNet</div>
+                </div>
+            </div>
+            <div class="stat-card">
+                <div class="icon-box red">⚠️</div>
+                <div>
+                    <div class="label">检出病害</div>
+                    <div class="value" id="detectStatCount">等待检测</div>
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <div>
+                    <h3><span class="icon">📤</span>上传图片进行病害检测</h3>
+                    <p>系统会先由 TDDNet 定位病害区域，再由 TLCNet 判断细分类别。</p>
+                </div>
+            </div>
+            <div class="upload-zone" id="imageUpload" onclick="document.getElementById('imageInput').click()">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>
+                </svg>
+                <p>点击上传图片，或拖拽文件到此处</p>
+                <div class="hint">支持的格式：JPG · PNG · BMP</div>
+                <input type="file" id="imageInput" accept="image/*" style="display:none" onchange="uploadImage()">
+            </div>
+            <div style="margin-top:16px;display:flex;gap:10px;align-items:center">
+                <label class="btn btn-secondary" style="cursor:pointer;margin:0">
+                    选择图片 <input type="file" id="imageInput2" accept="image/*" style="display:none" onchange="uploadImage()">
+                </label>
+                <button class="btn btn-primary" id="btnDetectImg" style="display:none" onclick="detectImage()">🔍 开始检测</button>
+            </div>
+        </div>
+        <div class="result-area" id="imageResult" style="display:none">
+            <div class="result-image" id="imagePreview"></div>
+            <div class="result-info" id="imageInfo"></div>
+        </div>
+    </div>
+
+    <!-- ============ 实时摄像头 ============ -->
+    <div class="panel" id="panel-camera">
+        <div class="stats-grid">
+            <div class="stat-card"><div class="icon-box blue">📹</div><div><div class="label">检测频率</div><div class="value">每 5 帧</div></div></div>
+            <div class="stat-card"><div class="icon-box green">🔍</div><div><div class="label">实时叠加</div><div class="value">检测框</div></div></div>
+            <div class="stat-card"><div class="icon-box red">⚠️</div><div><div class="label">当前病害</div><div class="value" id="cameraStatCount">未启动</div></div></div>
+            <div class="stat-card"><div class="icon-box blue">⚡</div><div><div class="label">FPS</div><div class="value" id="cameraStatFps">--</div></div></div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <div>
+                    <h3><span class="icon">🎥</span>实时摄像头巡检</h3>
+                    <p>接入本地摄像头或 OpenMV H7 Plus 网络流。视频流与检测解耦，每 5 帧后台分析一次，画面保持流畅。</p>
+                </div>
+                <div class="camera-controls" style="margin:0">
+                    <button class="btn btn-primary" id="btnCameraStart" onclick="startCamera()">▶ 启动摄像头</button>
+                    <button class="btn btn-danger" id="btnCameraStop" onclick="stopCamera()" style="display:none">⏹ 停止</button>
+                </div>
+            </div>
+
+            <div class="camera-source-row">
+                <div class="source-group">
+                    <label for="cameraSource">摄像头源</label>
+                    <select id="cameraSource" onchange="onCameraSourceChange()">
+                        <option value="0">本地摄像头 0</option>
+                        <option value="1">本地摄像头 1</option>
+                        <option value="2">本地摄像头 2</option>
+                        <option value="openmv">OpenMV H7 Plus (网络流)</option>
+                    </select>
+                </div>
+                <div class="source-group" id="openmvUrlGroup" style="display:none;flex:2">
+                    <label for="openmvUrl">OpenMV 流地址</label>
+                    <input type="text" id="openmvUrl" value="http://192.168.4.1:8080/?action=stream" placeholder="例如 http://192.168.4.1:8080/?action=stream">
+                </div>
+                <div class="source-group">
+                    <label for="cameraInterval">检测间隔</label>
+                    <select id="cameraInterval">
+                        <option value="1">每 1 帧</option>
+                        <option value="3">每 3 帧</option>
+                        <option value="5" selected>每 5 帧</option>
+                        <option value="10">每 10 帧</option>
+                    </select>
+                </div>
+            </div>
+
+            <div class="camera-layout">
+                <div class="camera-container" id="cameraContainer">
+                    <div class="camera-placeholder" id="cameraPlaceholder">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.2">
+                            <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
+                            <circle cx="12" cy="13" r="4"/>
+                        </svg>
+                        <p id="cameraPlaceholderText">摄像头未启动</p>
+                    </div>
+                    <img id="cameraFeed" src="" alt="Camera stream" style="display:none">
+                    <div class="camera-overlay" id="cameraOverlay" style="display:none">
+                        <div class="recording-dot"></div>
+                        <span>实时检测中</span>
+                        <span id="cameraDetCount" style="margin-left:8px">0 处病害</span>
+                    </div>
+                </div>
+                <div class="card camera-panel" id="cameraDets" style="display:none;margin:0">
+                    <h4>当前检测结果</h4>
+                    <div id="cameraDetList"></div>
+                    <div class="fps-badge" id="cameraFPS">FPS: --</div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ============ 视频分析 ============ -->
+    <div class="panel" id="panel-video">
+        <div class="stats-grid">
+            <div class="stat-card"><div class="icon-box blue">🎬</div><div><div class="label">支持格式</div><div class="value">MP4 / AVI</div></div></div>
+            <div class="stat-card"><div class="icon-box green">🎞️</div><div><div class="label">处理方式</div><div class="value">逐帧检测</div></div></div>
+            <div class="stat-card"><div class="icon-box red">⚠️</div><div><div class="label">检出病害</div><div class="value" id="videoStatDets">等待分析</div></div></div>
+            <div class="stat-card"><div class="icon-box blue">💾</div><div><div class="label">输出</div><div class="value">标注视频</div></div></div>
+        </div>
+
+        <div class="card">
+            <div class="card-header">
+                <div>
+                    <h3><span class="icon">📤</span>上传视频进行分析</h3>
+                    <p>系统将逐帧检测并生成带标注的结果视频，可在线预览或下载。</p>
+                </div>
+            </div>
+            <div class="upload-zone" id="videoUpload" onclick="document.getElementById('videoInput').click()">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                    <polygon points="23 7 16 12 23 17 23 7"/><rect x="1" y="5" width="15" height="14" rx="2"/>
+                </svg>
+                <p>点击上传视频文件</p>
+                <div class="hint">支持的格式：MP4 · AVI</div>
+                <input type="file" id="videoInput" accept="video/*" style="display:none" onchange="uploadVideo()">
+            </div>
+            <div id="videoProgress" style="display:none;margin-top:20px">
+                <div class="progress-bar"><div class="progress-fill" id="videoBar" style="width:0%"></div></div>
+                <p style="text-align:center;font-size:12px;color:var(--text2);margin-top:8px" id="videoStatus">处理中...</p>
+            </div>
+        </div>
+        <div class="video-result-card" id="videoResult" style="display:none">
+            <h4>分析结果</h4>
+            <video controls id="videoPlayer"></video>
+            <div class="result-summary" style="margin-top:14px">
+                <div class="summary-box"><div class="num" id="videoFrames">0</div><div class="label">处理帧数</div></div>
+                <div class="summary-box"><div class="num" id="videoDets">0</div><div class="label">检出病害</div></div>
+            </div>
+            <p style="font-size:13px;color:var(--text2);margin-top:8px" id="videoSummary"></p>
+        </div>
+    </div>
+
+    <!-- ============ 模型训练 ============ -->
+    <div class="panel" id="panel-train">
+        <div class="banner info">
+            <span>💡</span>
+            <div>
+                <strong>训练逻辑说明：</strong>选择数据集后，系统会读取其中每一张图片及其 YOLO 标签，按设定的比例划分为训练集和验证集。
+                训练从 <code>weights-TDDNet/best_epoch_weights.pth</code> 开始，使用简化的 YOLO 风格损失（box + obj + cls）微调 TDDNet。
+                每次训练都会生成独立的时间戳目录，自动保存配置、权重、损失曲线和摘要，方便对比与复现。
+            </div>
+        </div>
+
+        <!-- 数据集选择与预览 -->
+        <div class="card" style="margin-bottom:20px">
+            <h3><span class="icon">🗂️</span>训练数据集</h3>
+            <div class="dataset-selector-row">
+                <div class="source-group" style="flex:2">
+                    <label for="trainDataset">选择数据集</label>
+                    <select id="trainDataset" onchange="onDatasetChange()">
+                        <option value="">加载中...</option>
+                    </select>
+                </div>
+                <div class="source-group">
+                    <label>&nbsp;</label>
+                    <button class="btn btn-secondary" onclick="inspectDataset()">🔄 刷新数据集信息</button>
+                </div>
+            </div>
+
+            <div id="datasetSummary" style="display:none">
+                <div class="stats-grid" style="margin-top:16px">
+                    <div class="stat-card"><div class="icon-box blue">🖼️</div><div><div class="label">总图片数</div><div class="value" id="dsTotal">0</div></div></div>
+                    <div class="stat-card"><div class="icon-box green">🏋️</div><div><div class="label">训练集</div><div class="value" id="dsTrain">0</div></div></div>
+                    <div class="stat-card"><div class="icon-box blue">🧪</div><div><div class="label">验证集</div><div class="value" id="dsVal">0</div></div></div>
+                    <div class="stat-card"><div class="icon-box red">📦</div><div><div class="label">标注目标数</div><div class="value" id="dsObjects">0</div></div></div>
+                </div>
+                <div class="dataset-detail">
+                    <div class="detail-col">
+                        <h4>类别分布</h4>
+                        <div id="dsClassDist" class="class-dist"></div>
+                    </div>
+                    <div class="detail-col">
+                        <h4>样本来源</h4>
+                        <p class="help-text">病害图: <strong id="dsDisease">0</strong> 张 · 正常图: <strong id="dsNormal">0</strong> 张</p>
+                        <p class="help-text">划分比例: 训练 <span id="dsTrainPct">80%</span> / 验证 <span id="dsValPct">20%</span></p>
+                    </div>
+                </div>
+                <h4 style="margin-top:18px">文件使用明细（前 50 条）</h4>
+                <div class="file-table-wrap">
+                    <table class="file-table" id="dsFileTable">
+                        <thead><tr><th>图片路径</th><th>标签路径</th><th>用途</th><th>目标数</th><th>类别</th></tr></thead>
+                        <tbody></tbody>
+                    </table>
+                </div>
+            </div>
+
+            <div class="upload-dataset-zone" style="margin-top:20px">
+                <h4>📤 上传新的带标签数据集</h4>
+                <p class="help-text">上传 ZIP 压缩包，支持两种结构：</p>
+                <ul class="help-text" style="margin:6px 0 12px 18px">
+                    <li>YOLO 标准结构：<code>images/</code> + <code>labels/</code> + 可选 <code>data.yaml</code>（names 字段）</li>
+                    <li>根目录结构：图片与同名 <code>.txt</code> 标签文件放在同一文件夹内</li>
+                </ul>
+                <div class="dataset-upload-row">
+                    <input type="text" id="datasetUploadName" placeholder="数据集名称（如： my_dataset）" style="flex:1">
+                    <label class="btn btn-secondary" style="margin:0;cursor:pointer">
+                        选择 ZIP <input type="file" id="datasetUploadInput" accept=".zip" style="display:none" onchange="uploadDataset()">
+                    </label>
+                </div>
+                <div id="datasetUploadProgress" style="display:none;margin-top:12px">
+                    <div class="progress-bar"><div class="progress-fill" id="datasetUploadBar" style="width:0%"></div></div>
+                    <p style="text-align:center;font-size:12px;color:var(--text2);margin-top:6px" id="datasetUploadText">上传中...</p>
+                </div>
+            </div>
+        </div>
+
+        <div class="train-grid">
+            <div class="card train-config">
+                <h3><span class="icon">⚙️</span>训练配置</h3>
+                <label>训练轮数 (Epochs)</label>
+                <input type="number" id="trainEpochs" value="50" min="1" max="500">
+                <div class="help-text">全部数据重复训练的次数。数据量小（74 张）时建议 30~50 轮。</div>
+
+                <label>批次大小 (Batch Size)</label>
+                <input type="number" id="trainBatch" value="2" min="1" max="32">
+                <div class="help-text">每次迭代送入网络的图片数。CPU 训练建议 1~2。</div>
+
+                <label>学习率 (Learning Rate)</label>
+                <input type="number" id="trainLR" value="0.0001" step="0.0001" min="1e-6" max="0.1">
+                <div class="help-text">微调建议使用较小学习率（1e-4），防止破坏预训练权重。</div>
+
+                <label>图片尺寸</label>
+                <select id="trainSize"><option value="320">320</option><option value="640" selected>640</option></select>
+                <div class="help-text">训练时输入网络的尺寸，越大精度越高、速度越慢。</div>
+
+                <label>类别数</label>
+                <input type="number" id="trainClasses" value="3" min="1" max="20">
+                <div class="help-text">TDDNet 当前按 3 大类输出（土建/设备/轨道）；上传自定义数据集时按实际类别数填写。</div>
+
+                <label>验证集比例</label>
+                <input type="number" id="trainValSplit" value="0.2" step="0.05" min="0.05" max="0.5">
+                <div class="help-text">从数据集中划出多少比例作为验证集（默认 20%）。</div>
+
+                <label>Checkpoint 保存间隔</label>
+                <input type="number" id="trainCkptInterval" value="10" min="1" max="100">
+                <div class="help-text">每 N 轮保存一次中间权重；同时会保存 best.pt 与 last.pt。</div>
+
+                <label class="checkbox-label">
+                    <input type="checkbox" id="trainFreeze" checked>
+                    <span>冻结骨干网络（推荐用于快速微调）</span>
+                </label>
+                <div class="help-text">勾选后只训练检测头，保留预训练骨干特征提取能力。</div>
+
+                <div style="margin-top:22px;display:flex;gap:10px">
+                    <button class="btn btn-primary" id="btnTrainStart" onclick="startTraining()">▶ 开始训练</button>
+                    <button class="btn btn-danger" id="btnTrainStop" onclick="stopTraining()" style="display:none">⏹ 停止</button>
+                </div>
+            </div>
+            <div class="card">
+                <h3><span class="icon">📊</span>训练状态</h3>
+                <div class="train-status-box" id="trainState">
+                    <div class="status-row">
+                        <span class="status-label">当前状态</span>
+                        <span class="status-value" id="trainStateText">就绪，等待启动训练...</span>
+                    </div>
+                    <div class="status-row">
+                        <span class="status-label">进度</span>
+                        <span class="status-value" id="trainEpochText">0 / 0 轮</span>
+                    </div>
+                    <div class="status-row">
+                        <span class="status-label">损失</span>
+                        <span class="status-value" id="trainLossText">--</span>
+                    </div>
+                    <div class="status-row" id="trainRunDirRow" style="display:none">
+                        <span class="status-label">保存目录</span>
+                        <span class="status-value" id="trainRunDir" style="font-size:11px;word-break:break-all"></span>
+                    </div>
+                </div>
+                <div class="progress-bar"><div class="progress-fill" id="trainBar" style="width:0%"></div></div>
+                <div class="loss-chart">
+                    <canvas id="lossCanvas"></canvas>
+                </div>
+
+                <div class="train-logic">
+                    <h4>🧩 本次训练如何消耗数据</h4>
+                    <ul>
+                        <li><strong>逐文件读取</strong>：数据集中每一张图片都会被读取；若存在同名/同路径 <code>.txt</code> 标签，则解析为 YOLO 格式（class cx cy w h）。</li>
+                        <li><strong>训练 / 验证划分</strong>：按上方设定的比例随机打乱后划分，保证同一张图不会同时出现在训练集和验证集。</li>
+                        <li><strong>数据增强</strong>：训练集会做 HSV 抖动与随机水平翻转；验证集不做增强。</li>
+                        <li><strong>Letterbox 填充</strong>：所有图片等比缩放后填充为方形，再送入网络。</li>
+                        <li><strong>持久化</strong>：每个训练生成独立目录 <code>outputs/runs/train_YYYYMMDD_HHMMSS/</code>，内含 <code>config.json</code>、<code>dataset_info.json</code>、<code>history.csv</code>、<code>weights/</code>。</li>
+                    </ul>
+                </div>
+            </div>
+        </div>
+        <div class="card" style="margin-top:20px">
+            <h3><span class="icon">📚</span>训练记录（每次训练均自动持久化）</h3>
+            <div id="trainRunsList"><p style="color:var(--text3)">加载中...</p></div>
+        </div>
+
+        <div class="card" style="margin-top:20px">
+            <h3><span class="icon">🗂️</span>模型文件</h3>
+            <div id="modelList"><p style="color:var(--text3)">加载中...</p></div>
+        </div>
+    </div>
+
+    </div>
+</main>
+
+</div>
+
+<script src="/static/js/app.js"></script>
+</body>
+</html>

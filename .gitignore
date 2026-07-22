@@ -1,0 +1,40 @@
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+
+# ===== Model weights (large, ~900MB+; do NOT commit) =====
+weights-TDDNet/
+weights-TLCNet/
+outputs/
+*.pth
+*.pt
+*.ckpt
+
+# ===== Dataset (large, ~260MB; do NOT commit) =====
+病害训练集+正常状态.zip
+病害训练集+正常状态/
+
+# ===== Runtime / logs =====
+*.log
+server.log
+webapp/server.log
+
+# ===== Uploads (user temp files) =====
+webapp/uploads/*
+!webapp/uploads/.gitkeep
+
+# ===== Verification screenshots (transient) =====
+verify_*.png
+webapp/verify_*.png
+
+# ===== OS / editor =====
+.DS_Store
+Thumbs.db
+*.swp
+.idea/
+.vscode/
+.workbuddy/

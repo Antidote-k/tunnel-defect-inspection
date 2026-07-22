@@ -1,0 +1,23 @@
+# 地铁病害智能巡检系统 — Python 依赖
+#
+# 本地（受管默认环境）已实测：Python 3.13.14 + torch 2.13.0+cpu 可直接加载
+# TDDNet / TLCNet，无需经本文件安装。
+#
+# 部署/新建环境说明：
+#   - torch 此处使用 PyPI 可安装的版本范围（标准 PyPI 轮子含 CUDA；CPU 部署请
+#     改用 PyTorch CPU 索引，见 Dockerfile）。
+#   - OpenCV 在容器中建议用 opencv-python-headless 减少依赖。
+
+flask>=2.3.0
+numpy>=1.26,<2.3
+pillow>=10.0.0
+tqdm>=4.65.0
+
+# PyTorch：标准 PyPI 安装（Linux 默认 CUDA 轮子）。
+# 纯 CPU 部署（容器/云函数）请用：
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+torch>=2.2,<2.6
+
+# OpenCV（webapp 中已懒加载，训练走 PIL，降低冲突概率）
+# 也可替换为 opencv-python-headless
+opencv-python>=4.10.0
