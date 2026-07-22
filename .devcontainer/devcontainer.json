@@ -1,0 +1,16 @@
+{
+  "name": "Metro Tunnel Defect Inspection",
+  "image": "mcr.microsoft.com/devcontainers/python:3.11",
+  "forwardPorts": [8080],
+  "postCreateCommand": "bash .devcontainer/post-create.sh",
+  "customizations": {
+    "codespaces": {
+      "ports": {
+        "8080": {
+          "visibility": "public",
+          "label": "Web 服务"
+        }
+      }
+    }
+  }
+}
