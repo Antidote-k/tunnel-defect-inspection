@@ -13,6 +13,10 @@ numpy>=1.26,<2.3
 pillow>=10.0.0
 tqdm>=4.65.0
 
+# dataset_analyzer.py 在 webapp/app.py 启动时 import（yaml 顶层使用），
+# 缺这个包会让 Flask 进程在启动阶段直接崩溃。
+pyyaml>=6.0
+
 # PyTorch：标准 PyPI 安装（Linux 默认 CUDA 轮子）。
 # 纯 CPU 部署（容器/云函数）请用：
 #   pip install torch --index-url https://download.pytorch.org/whl/cpu
