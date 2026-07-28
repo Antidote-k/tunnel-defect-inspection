@@ -19,5 +19,5 @@ tqdm>=4.65.0
 torch>=2.2,<2.6
 
 # OpenCV（webapp 中已懒加载，训练走 PIL，降低冲突概率）
-# 也可替换为 opencv-python-headless
-opencv-python>=4.10.0
+# 容器/无 GUI 环境必须使用 headless 版（无需 libGL）
+opencv-python-headless>=4.10.0

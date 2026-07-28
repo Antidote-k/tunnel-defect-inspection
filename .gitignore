@@ -35,6 +35,9 @@ webapp/verify_*.png
 .DS_Store
 Thumbs.db
 *.swp
-.idea/
+*.idea/
 .vscode/
 .workbuddy/
+
+# ===== Project book (privacy: do NOT publish to public repo) =====
+项目书.docx

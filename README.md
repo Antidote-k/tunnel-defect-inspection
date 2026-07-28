@@ -63,9 +63,25 @@ python webapp/app.py --port 8080
 
 ## ☁️ 部署
 
-### GitHub Codespaces（GitHub 原生，推荐）
-仓库已包含 `.devcontainer/`。`Code → Create codespace on master` 即可获得可运行环境，
-端口 8080 已设为公开（Public）。可选：在 Codespace 设置中配置 `WEIGHTS_URL` 以自动下载权重。
+### GitHub Codespaces（GitHub 原生，一键部署 ✅）
+
+仓库已包含完整 `.devcontainer/` 配置，**真正的一键部署**：
+
+1. 仓库页面点 `Code → Create codespace on master`。
+2. 等待构建（自动安装依赖 + PyTorch CPU 版，约 1–2 分钟）。
+3. 构建完成后 **服务自动启动**（`postStartCommand` 已拉起 Web 服务，监听 8080），
+   端口 8080 已设为 **公开（Public）**，点端口面板的 "Open in browser" 即可访问。
+
+> 权重不在仓库内（`weights-TDDNet/`、`weights-TLCNet/` 已 gitignore）。因此**全新 Codespace
+> 默认只启动服务与 UI，检测接口会返回「权重未加载」提示，服务不会崩溃**。
+> 要让检测真正可用，二选一：
+> - **（推荐）设置 Codespace 密钥 `WEIGHTS_URL`**：值为一个 zip 包直链，包内根目录含
+>   `weights-TDDNet/best_epoch_weights.pth` 与 `weights-TLCNet/TLCNet_onefold_final.pt`。
+>   重建 Codespace 时 `post-create.sh` 会自动下载并解压，检测开箱即用。
+> - 或把权重目录手动上传/拷贝进 Codespace 的 `weights-TDDNet/`、`weights-TLCNet/`，重启服务。
+>
+> 注意：云端 Codespace **没有摄像头**，实时摄像头流无法使用；但「上传图片/视频检测」在
+> 权重就位后可正常工作。本地运行时摄像头功能正常。
 
 ### 容器 / PaaS（Render · Railway · Fly.io）
 使用根目录 `Dockerfile` 与 `Procfile`，监听 `PORT`（默认 8080）：

@@ -72,13 +72,20 @@ COLORS = [
 def load_models():
     global TDDNET, TLCNET
     if TDDNET is None:
-        print(f'Loading TDDNet on {DEVICE}...')
-        TDDNET = TDDNet(num_classes=3).to(DEVICE)
-        sd = torch.load(str(BASE_DIR / 'weights-TDDNet' / 'best_epoch_weights.pth'),
-                        map_location=DEVICE, weights_only=True)
-        TDDNET.load_backbone_weights(sd, verbose=False)
-        TDDNET.eval()
-        print('TDDNet loaded.')
+        try:
+            print(f'Loading TDDNet on {DEVICE}...')
+            TDDNET = TDDNet(num_classes=3).to(DEVICE)
+            sd = torch.load(str(BASE_DIR / 'weights-TDDNet' / 'best_epoch_weights.pth'),
+                            map_location=DEVICE, weights_only=True)
+            TDDNET.load_backbone_weights(sd, verbose=False)
+            TDDNET.eval()
+            print('TDDNet loaded.')
+        except Exception as e:
+            # Weights are gitignored (large, proprietary); a fresh deploy without
+            # them must still boot the server and serve the UI. Detection simply
+            # reports "weights missing" until the weights are supplied.
+            print(f'TDDNet not available (weights missing?): {e}')
+            TDDNET = None
 
     if TLCNET is None:
         try:
@@ -126,6 +133,9 @@ def detect_objects(image_bgr, conf_thres=0.25, iou_thres=0.45, max_det=300, min_
     Includes sanity limits to prevent hallucination cascades on corrupted or
     adversarial inputs (e.g., a black/noise camera frame).
     """
+    if TDDNET is None:
+        raise RuntimeError('TDDNet 权重未加载（缺失 weights-TDDNet/best_epoch_weights.pth）。'
+                           '请上传权重或设置 WEIGHTS_URL 环境变量后重启服务。')
     h0, w0 = image_bgr.shape[:2]
     img_pp, _, (dw, dh) = letterbox(image_bgr, 640, auto=False)
     inp = img_pp[:, :, ::-1].transpose(2, 0, 1).copy()
@@ -304,6 +314,8 @@ def detect_image():
 
     h, w = img.shape[:2]
     load_models()
+    if TDDNET is None:
+        return jsonify({'error': 'TDDNet 权重未加载，无法检测。请放置 weights-TDDNet 权重或设置 WEIGHTS_URL 后重启服务。'}), 503
     detections = detect_objects(img)
 
     # Classify each detection
@@ -341,6 +353,8 @@ def detect_video():
     file.save(video_path)
 
     load_models()
+    if TDDNET is None:
+        return jsonify({'error': 'TDDNet 权重未加载，无法检测。请放置 weights-TDDNet 权重或设置 WEIGHTS_URL 后重启服务。'}), 503
     cap = cv2.VideoCapture(video_path)
     fps = cap.get(cv2.CAP_PROP_FPS) or 25
     frame_w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
@@ -510,9 +524,16 @@ class CameraStream:
 
     def _detect_once(self, frame):
         try:
+            if TDDNET is None:
+                with self.lock:
+                    self.last_detections = []
+                return
             dets = detect_objects(frame, conf_thres=self.conf_thres)
             with self.lock:
                 self.last_detections = dets
+        except Exception as e:
+            # Don't let a detection error (e.g. missing weights) kill the stream.
+            print(f'[detect] skipped: {e}')
         finally:
             self.detection_in_progress = False
 
