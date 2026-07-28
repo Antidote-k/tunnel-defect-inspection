@@ -39,9 +39,11 @@
 > `weights-TDDNet/`、`weights-TLCNet/`、`outputs/`、数据集 `病害训练集+正常状态/`。
 > 本地运行请保留你已有的权重目录；Codespaces 部署可通过 `WEIGHTS_URL` 环境变量自动拉取权重包。
 
-### 一键上传权重（Web UI）
+### 一键安装权重（Web UI）
 
-部署后无需 SSH，直接在浏览器上传权重包即可让模型生效：
+部署后无需 SSH，直接在浏览器把权重喂给模型即可生效。两种方式：
+
+#### 方式 A：直接上传（适合小包 / 本地直连）
 
 1. 点击右上角 **📦 上传权重** 按钮。
 2. 选择一个 ZIP，其顶层（或任意子目录）需包含：
@@ -52,7 +54,24 @@
 3. 后端会自动校验结构、解压到正确位置，并**重启服务**以加载模型（约 2 秒）。
 4. 重启后侧边栏的 `TDDNet 检测` / `TLCNet 分类` 状态点会变绿（就绪）。
 
-对应接口：`POST /api/upload_weights`（字段名 `file`，仅接受 ZIP，单包上限 2 GB）。
+#### 方式 B：从链接下载（适合 Codespaces / 跨网）
+
+> Codespaces 端口转发的反向代理对浏览器大文件上传（>100MB）有隐式限制，会把 293MB 的 zip 拒掉。
+> 这种情况下，把 zip 放到任何直链可访问的位置（**GitHub Release** 最方便，2GB/文件 免费），
+> 让**服务器**自己拉，能彻底绕开代理层。
+
+1. 打开仓库的 `Releases → Draft a new release` 页。
+2. 上传标签（如 `v1.0-weights`），把 `weights-bundle.zip` 拖到 Attach binaries 区，点 **Publish release**。
+3. 在发布页面右键 **Assets** 下的 `weights-bundle.zip` → 复制链接，形如：
+   ```
+   https://github.com/Antidote-k/tunnel-defect-inspection/releases/download/v1.0-weights/weights-bundle.zip
+   ```
+4. 回到 Web UI，点右上角 **🌐 从链接下载**，粘贴 URL → **下载并安装**。
+5. 服务器会用 `urllib` 流式下载（避免 OOM），1–3 分钟后自动解压并重启加载模型。
+
+对应接口：
+- `POST /api/upload_weights`  字段名 `file`，multipart/form-data，仅 ZIP，2 GB
+- `POST /api/download_weights`  JSON body `{ "url": "..." }`，流式下载，2 GB / 10 min 上限
 
 > 🔒 **`项目书.docx`（竞赛申报书）未纳入本公开仓库**，仅保留在本地工作区，以防泄露团队/学校信息。
 

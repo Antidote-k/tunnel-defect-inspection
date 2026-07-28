@@ -701,8 +701,87 @@ async function loadModelsList() {
 }
 
 // =============================================================
-//  Weights Upload (path A)
+//  Weights Upload (path A) + URL Download (path B)
 // =============================================================
+
+function openDownloadDialog() {
+    const dlg = document.getElementById('urlDownloadDialog');
+    if (!dlg) return;
+    dlg.style.display = 'flex';
+    const input = document.getElementById('urlInput');
+    if (input) { input.value = ''; input.focus(); }
+    const st = document.getElementById('urlStatus');
+    if (st) st.textContent = '';
+}
+
+function closeDownloadDialog() {
+    const dlg = document.getElementById('urlDownloadDialog');
+    if (dlg) dlg.style.display = 'none';
+}
+
+async function downloadWeightsFromUrl() {
+    const input = document.getElementById('urlInput');
+    const status = document.getElementById('urlStatus');
+    const btn = document.getElementById('btnUrlDownloadGo');
+    const url = (input?.value || '').trim();
+    if (!url) {
+        status.textContent = '⚠️ 请先粘贴 URL';
+        status.style.color = 'var(--warning)';
+        return;
+    }
+    if (!/^https?:\/\//i.test(url)) {
+        status.textContent = '⚠️ URL 必须以 http:// 或 https:// 开头';
+        status.style.color = 'var(--warning)';
+        return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = '下载中…';
+    status.style.color = 'var(--accent)';
+    status.textContent = '服务器正在拉取 zip（293MB 约需 1–3 分钟）…';
+
+    try {
+        const r = await fetch('/api/download_weights', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url }),
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok || data.error) {
+            status.style.color = 'var(--danger)';
+            status.textContent = '❌ ' + (data.error || `HTTP ${r.status}`);
+            if (data.hint) status.textContent += '\n💡 ' + data.hint;
+            btn.disabled = false;
+            btn.textContent = '下载并安装';
+            return;
+        }
+        status.style.color = 'var(--success)';
+        status.textContent = '✅ 已安装，服务重启中…';
+        closeDownloadDialog();
+        const ws = document.getElementById('weightsUploadStatus');
+        if (ws) ws.textContent = '已安装，服务重启中…';
+        // Poll for model-loaded state.
+        let tries = 0;
+        const poll = setInterval(async () => {
+            tries++;
+            try {
+                const s = await (await fetch('/api/stats')).json();
+                if (s.tddnet_loaded || tries > 20) {
+                    clearInterval(poll);
+                    if (ws) {
+                        ws.textContent = s.tddnet_loaded ? '✅ 权重已加载' : '⚠️ 重启后仍未加载';
+                        setTimeout(() => { ws.textContent = ''; }, 5000);
+                    }
+                }
+            } catch (e) { /* server restarting */ }
+        }, 1500);
+    } catch (e) {
+        status.style.color = 'var(--danger)';
+        status.textContent = '❌ ' + e.message;
+        btn.disabled = false;
+        btn.textContent = '下载并安装';
+    }
+}
 
 async function uploadWeights() {
     const input = document.getElementById('weightsInput');
@@ -716,7 +795,24 @@ async function uploadWeights() {
 
     try {
         const r = await fetch('/api/upload_weights', { method: 'POST', body: formData });
-        const data = await r.json();
+        // Server may return a proxy HTML error page (413/504) instead of JSON
+        // when the file is too large for the Codespaces port-forward. Handle
+        // both cases so the user sees a clear hint rather than a parse error.
+        const ct = r.headers.get('Content-Type') || '';
+        let data;
+        if (ct.includes('application/json')) {
+            data = await r.json();
+        } else {
+            const text = await r.text();
+            status.textContent = '';
+            alert(
+                '权重上传失败：服务器返回了非 JSON 响应（HTTP ' + r.status + '）。\n\n' +
+                '这通常意味着文件超过了 Codespaces 端口转发的代理层大小限制。\n' +
+                '请改用界面右上角「🌐 从链接下载」按钮，把 weights-bundle.zip 发到 GitHub Release 后让服务器自己拉。\n\n' +
+                '响应前 200 字符：\n' + text.slice(0, 200)
+            );
+            return;
+        }
         if (data.error) {
             status.textContent = '';
             alert('权重上传失败: ' + data.error + (data.hint ? '\n\n' + data.hint : ''));

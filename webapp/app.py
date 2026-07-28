@@ -9,6 +9,9 @@ Endpoints:
   GET  /api/train/status       — Get training status & metrics
   POST /api/train/stop         — Stop training
   GET  /api/models             — List available weight files
+  POST /api/upload_weights     — Browser multipart upload of a weights zip
+  POST /api/download_weights   — Server-side download of a zip from a URL
+                                 (works around Codespaces port-forward size cap)
 
 Usage:
   python app.py
@@ -25,6 +28,9 @@ import queue
 import base64
 import zipfile
 import shutil
+import urllib.request
+import urllib.error
+import socket
 from pathlib import Path
 from datetime import datetime
 from collections import deque
@@ -1129,8 +1135,108 @@ def list_models():
 
 
 # ============================================================
-#  Weights Upload API (path A: one-click web UI weights install)
+#  Weights Install API (path A + B: web upload OR server-side download)
 # ============================================================
+#
+#  Both endpoints feed the same shared installer:
+#    POST /api/upload_weights    — multipart file upload from browser
+#    POST /api/download_weights  — server pulls a URL (e.g. a GitHub Release
+#                                  asset) so the user doesn't have to fight
+#                                  the Codespaces port-forward upload size cap.
+#
+#  The installer:
+#    1. extracts the zip to a tmp dir
+#    2. locates weights-TDDNet/ and weights-TLCNet/ (recursively)
+#    3. validates the required .pth / .pt files exist
+#    4. moves them into the repo root (replacing any prior versions)
+#    5. schedules a self-restart so the new weights are loaded
+#
+#  The download endpoint streams the response body to disk in chunks and
+#  enforces the same MAX_CONTENT_LENGTH cap as the upload path, so a runaway
+#  link can never OOM the process.
+
+WEIGHTS_MAX_BYTES = 2 * 1024 * 1024 * 1024   # 2 GB
+WEIGHTS_DOWNLOAD_TIMEOUT = 600              # seconds (10 min)
+
+
+def _install_zip(zip_path, source='upload'):
+    """Install weights from a zip on disk. Returns (status, http_code, payload).
+
+    `source` is just a label for log/error messages ('upload' or 'download').
+    On success, kicks off a background self-restart.
+    """
+    zip_path = Path(zip_path)
+    stamp = int(time.time())
+    tmp_dir = UPLOAD_DIR / f'weights_tmp_{stamp}'
+
+    # 1) Extract.
+    try:
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(str(zip_path), 'r') as zf:
+            zf.extractall(str(tmp_dir))
+    except zipfile.BadZipFile as e:
+        _safe_remove(zip_path)
+        shutil.rmtree(str(tmp_dir), ignore_errors=True)
+        return ('error', 400, {'error': f'ZIP 文件无效: {e}。请确认下载完整、未损坏。'})
+    except Exception as e:
+        _safe_remove(zip_path)
+        shutil.rmtree(str(tmp_dir), ignore_errors=True)
+        return ('error', 500, {'error': f'解压失败 ({source}): {e}'})
+
+    # 2) Locate weight dirs.
+    tdd_src = _find_dir(tmp_dir, 'weights-TDDNet')
+    tlc_src = _find_dir(tmp_dir, 'weights-TLCNet')
+
+    problems = []
+    if tdd_src is None:
+        problems.append('压缩包内缺少 weights-TDDNet 目录')
+    elif not (tdd_src / 'best_epoch_weights.pth').exists():
+        problems.append('weights-TDDNet/best_epoch_weights.pth 未找到')
+    if tlc_src is None:
+        problems.append('压缩包内缺少 weights-TLCNet 目录')
+    elif not (tlc_src / 'TLCNet_onefold_final.pt').exists():
+        problems.append('weights-TLCNet/TLCNet_onefold_final.pt 未找到')
+
+    if problems:
+        shutil.rmtree(str(tmp_dir), ignore_errors=True)
+        _safe_remove(zip_path)
+        return ('error', 400, {
+            'error': '权重结构校验失败：' + '；'.join(problems),
+            'hint': '请确认 ZIP 顶层（或任意子目录）包含 weights-TDDNet/ 与 weights-TLCNet/，'
+                    '且分别含 best_epoch_weights.pth 与 TLCNet_onefold_final.pt。',
+        })
+
+    # 3) Move into place (remove any prior weights first).
+    dest_tdd = BASE_DIR / 'weights-TDDNet'
+    dest_tlc = BASE_DIR / 'weights-TLCNet'
+    for dest in (dest_tdd, dest_tlc):
+        if dest.exists():
+            try:
+                shutil.rmtree(str(dest))
+            except Exception:
+                try:
+                    shutil.move(str(dest), str(dest.with_name(dest.name + f'.old_{stamp}')))
+                except Exception:
+                    pass
+    shutil.move(str(tdd_src), str(dest_tdd))
+    shutil.move(str(tlc_src), str(dest_tlc))
+
+    # 4) Best-effort cleanup of temp artifacts.
+    _safe_remove(zip_path)
+    shutil.rmtree(str(tmp_dir), ignore_errors=True)
+
+    # 5) Schedule restart so the new weights are loaded.
+    _restart_server(delay=2.0)
+
+    return ('ok', 200, {
+        'status': 'ok',
+        'message': '权重已安装到 weights-TDDNet / weights-TLCNet，服务将在约 2 秒后重启并加载模型。'
+                   '重启期间页面会自动重连，稍后刷新即可看到 TDDNet / TLCNet 状态变为「就绪」。',
+        'tddnet': 'weights-TDDNet/best_epoch_weights.pth',
+        'tlcnet': 'weights-TLCNet/TLCNet_onefold_final.pt',
+        'source': source,
+    })
+
 
 @app.route('/api/upload_weights', methods=['POST'])
 def upload_weights():
@@ -1151,71 +1257,96 @@ def upload_weights():
 
     stamp = int(time.time())
     zip_path = UPLOAD_DIR / f'weights_upload_{stamp}.zip'
-    tmp_dir = UPLOAD_DIR / f'weights_tmp_{stamp}'
     file.save(str(zip_path))
 
+    _, code, payload = _install_zip(zip_path, source='upload')
+    return jsonify(payload), code
+
+
+@app.route('/api/download_weights', methods=['POST'])
+def download_weights():
+    """
+    Server-side download of a weights zip from a URL, then install.
+
+    Request body (JSON):
+        { "url": "https://github.com/<owner>/<repo>/releases/download/<tag>/<file>.zip" }
+
+    The browser only sends a tiny JSON payload (a few hundred bytes), so this
+    path bypasses the Codespaces port-forward upload size cap that breaks the
+    multipart /api/upload_weights route for large weight bundles.
+    """
+    body = request.get_json(silent=True) or {}
+    url = (body.get('url') or '').strip()
+    if not url:
+        return jsonify({'error': '请提供 url 字段，指向 weights-bundle.zip 的直链（如 GitHub Release asset URL）。'}), 400
+    if not (url.startswith('http://') or url.startswith('https://')):
+        return jsonify({'error': '仅支持 http(s) 链接。'}), 400
+
+    # GitHub Release assets redirect (302) to a S3-backed download URL, and the
+    # final URL exposes the file as attachment; urllib follows redirects by
+    # default but does NOT propagate the User-Agent, which makes GH's edge
+    # return 403 for "suspicious" downloads. Set a UA explicitly.
+    req = urllib.request.Request(url, headers={'User-Agent': 'tunnel-defect-inspection/1.0'})
+
+    stamp = int(time.time())
+    zip_path = UPLOAD_DIR / f'weights_download_{stamp}.zip'
+    bytes_done = 0
     try:
-        tmp_dir.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(str(zip_path), 'r') as zf:
-            zf.extractall(str(tmp_dir))
-    except Exception as e:
-        _safe_remove(zip_path)
-        return jsonify({'error': f'解压失败: {e}'}), 500
+        socket.setdefaulttimeout(WEIGHTS_DOWNLOAD_TIMEOUT)
+        with urllib.request.urlopen(req, timeout=WEIGHTS_DOWNLOAD_TIMEOUT) as resp:
+            # Sanity check: Content-Length, if advertised.
+            cl = resp.headers.get('Content-Length')
+            if cl and cl.isdigit() and int(cl) > WEIGHTS_MAX_BYTES:
+                return jsonify({
+                    'error': f'远程文件过大: {int(cl)/1e6:.1f} MB（上限 {WEIGHTS_MAX_BYTES//1e6} MB）',
+                    'hint': '请确认 URL 指向正确的 zip，而不是源码压缩包。',
+                }), 400
 
-    tdd_src = _find_dir(tmp_dir, 'weights-TDDNet')
-    tlc_src = _find_dir(tmp_dir, 'weights-TLCNet')
-
-    problems = []
-    if tdd_src is None:
-        problems.append('压缩包内缺少 weights-TDDNet 目录')
-    elif not (tdd_src / 'best_epoch_weights.pth').exists():
-        problems.append('weights-TDDNet/best_epoch_weights.pth 未找到')
-    if tlc_src is None:
-        problems.append('压缩包内缺少 weights-TLCNet 目录')
-    elif not (tlc_src / 'TLCNet_onefold_final.pt').exists():
-        problems.append('weights-TLCNet/TLCNet_onefold_final.pt 未找到')
-
-    if problems:
-        shutil.rmtree(str(tmp_dir), ignore_errors=True)
+            # Some hosting providers (e.g. Cloudflare) use chunked transfer
+            # without Content-Length; we still stream to disk and cap on the fly.
+            with open(str(zip_path), 'wb') as out:
+                while True:
+                    chunk = resp.read(1024 * 256)   # 256 KB
+                    if not chunk:
+                        break
+                    bytes_done += len(chunk)
+                    if bytes_done > WEIGHTS_MAX_BYTES:
+                        out.close()
+                        _safe_remove(zip_path)
+                        return jsonify({
+                            'error': f'下载超过 {WEIGHTS_MAX_BYTES//1e6} MB 上限，已中止。',
+                        }), 400
+                    out.write(chunk)
+    except urllib.error.HTTPError as e:
         _safe_remove(zip_path)
         return jsonify({
-            'error': '权重结构校验失败：' + '；'.join(problems),
-            'hint': '请确认 ZIP 顶层（或任意子目录）包含 weights-TDDNet/ 与 weights-TLCNet/，'
-                    '且分别含 best_epoch_weights.pth 与 TLCNet_onefold_final.pt。'
+            'error': f'下载失败: HTTP {e.code} {e.reason}',
+            'hint': '请确认 URL 公开可访问（用浏览器试一下能否下载）。如果是 GitHub Release，注意选 "Assets" 下的文件链接，而不是 release 页面 URL。',
+            'url': url,
+        }), 502
+    except urllib.error.URLError as e:
+        _safe_remove(zip_path)
+        return jsonify({'error': f'下载失败: {e.reason}（网络问题或 URL 无效）', 'url': url}), 502
+    except (socket.timeout, TimeoutError):
+        _safe_remove(zip_path)
+        return jsonify({'error': f'下载超时（>{WEIGHTS_DOWNLOAD_TIMEOUT}s），请检查 URL 是否可访问。', 'url': url}), 504
+    except Exception as e:
+        _safe_remove(zip_path)
+        return jsonify({'error': f'下载异常: {type(e).__name__}: {e}', 'url': url}), 500
+
+    if bytes_done < 1024 * 1024:
+        # < 1 MB: almost certainly an HTML error page rather than a zip.
+        _safe_remove(zip_path)
+        return jsonify({
+            'error': f'下载内容仅 {bytes_done} 字节，不是有效 zip（可能是 HTML 错误页或登录墙）。',
+            'hint': '请用浏览器直接打开 URL 验证；GitHub Release 需用 Assets 直链。',
         }), 400
 
-    # Move into place (remove any prior weights first).
-    dest_tdd = BASE_DIR / 'weights-TDDNet'
-    dest_tlc = BASE_DIR / 'weights-TLCNet'
-    for dest in (dest_tdd, dest_tlc):
-        if dest.exists():
-            try:
-                shutil.rmtree(str(dest))
-            except Exception:
-                # Best-effort fallback: relocate the old dir aside so the new
-                # weights can still be moved in even if deletion is blocked
-                # (some sandboxes intercept rmtree and fail closed).
-                try:
-                    shutil.move(str(dest), str(dest.with_name(dest.name + f'.old_{stamp}')))
-                except Exception:
-                    pass
-    shutil.move(str(tdd_src), str(dest_tdd))
-    shutil.move(str(tlc_src), str(dest_tlc))
-
-    # Clean up temp artifacts (best-effort; never blocks the response).
-    _safe_remove(zip_path)
-    shutil.rmtree(str(tmp_dir), ignore_errors=True)
-
-    # Restart in the background so this HTTP response can flush first.
-    _restart_server(delay=2.0)
-
-    return jsonify({
-        'status': 'ok',
-        'message': '权重已安装到 weights-TDDNet / weights-TLCNet，服务将在约 2 秒后重启并加载模型。'
-                   '重启期间页面会自动重连，稍后刷新即可看到 TDDNet / TLCNet 状态变为「就绪」。',
-        'tddnet': 'weights-TDDNet/best_epoch_weights.pth',
-        'tlcnet': 'weights-TLCNet/TLCNet_onefold_final.pt',
-    })
+    app.logger.info('download_weights: fetched %d bytes from %s', bytes_done, url)
+    _, code, payload = _install_zip(zip_path, source='download')
+    payload['bytes'] = bytes_done
+    payload['url'] = url
+    return jsonify(payload), code
 
 
 @app.route('/api/stats')

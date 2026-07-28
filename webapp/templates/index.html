@@ -59,10 +59,33 @@
             <span id="trainStatus" style="font-size:13px;color:var(--text2)"></span>
             <span id="weightsUploadStatus" style="font-size:13px;color:var(--accent)"></span>
             <button class="btn btn-ghost" id="btnUploadWeights" onclick="document.getElementById('weightsInput').click()">📦 上传权重</button>
+            <button class="btn btn-ghost" id="btnDownloadWeights" onclick="openDownloadDialog()">🌐 从链接下载</button>
             <button class="btn btn-ghost" onclick="location.reload()">🔄 刷新</button>
             <input type="file" id="weightsInput" accept=".zip" style="display:none" onchange="uploadWeights()">
         </div>
     </header>
+
+    <!-- 从 URL 下载权重的弹窗 -->
+    <div id="urlDownloadDialog" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:9999;align-items:center;justify-content:center">
+        <div style="background:var(--bg);border:1px solid var(--border);border-radius:12px;padding:24px;max-width:560px;width:90%;box-shadow:0 20px 60px rgba(0,0,0,.4)">
+            <h3 style="margin:0 0 8px 0">🌐 从链接下载权重</h3>
+            <p style="margin:0 0 12px 0;color:var(--text2);font-size:13px;line-height:1.6">
+                如果浏览器直接上传 293MB 的 zip 被 Codespaces 端口代理拦了，可以把权重发到
+                <b>GitHub Release</b>（或任何直链）后，把 URL 粘到这里，<b>服务器自己拉</b>。
+            </p>
+            <input id="urlInput" type="url" placeholder="https://github.com/.../releases/download/.../weights-bundle.zip"
+                   style="width:100%;box-sizing:border-box;padding:10px;border:1px solid var(--border);border-radius:6px;background:var(--bg);color:var(--text);font-family:inherit;font-size:14px">
+            <div id="urlHint" style="margin-top:8px;font-size:12px;color:var(--text2);line-height:1.5">
+                找不到链接？最简单的方法：在浏览器里打开仓库的
+                <code>Releases → Draft a new release</code>，把 <code>F:\揭榜挂帅\weights-bundle.zip</code> 拖进去发布，复制 Assets 下的链接。
+            </div>
+            <div id="urlStatus" style="margin-top:10px;font-size:13px;min-height:18px"></div>
+            <div style="margin-top:16px;display:flex;gap:8px;justify-content:flex-end">
+                <button class="btn" onclick="closeDownloadDialog()">取消</button>
+                <button class="btn btn-primary" id="btnUrlDownloadGo" onclick="downloadWeightsFromUrl()">下载并安装</button>
+            </div>
+        </div>
+    </div>
 
     <div class="content">
 

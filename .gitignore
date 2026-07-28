@@ -18,6 +18,10 @@ outputs/
 病害训练集+正常状态.zip
 病害训练集+正常状态/
 
+# ===== Weights bundle (large; do NOT commit) =====
+weights-bundle.zip
+weights-*.zip
+
 # ===== Runtime / logs =====
 *.log
 server.log
