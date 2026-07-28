@@ -57,7 +57,10 @@
         <h2 id="pageTitle">图片检测</h2>
         <div class="actions">
             <span id="trainStatus" style="font-size:13px;color:var(--text2)"></span>
+            <span id="weightsUploadStatus" style="font-size:13px;color:var(--accent)"></span>
+            <button class="btn btn-ghost" id="btnUploadWeights" onclick="document.getElementById('weightsInput').click()">📦 上传权重</button>
             <button class="btn btn-ghost" onclick="location.reload()">🔄 刷新</button>
+            <input type="file" id="weightsInput" accept=".zip" style="display:none" onchange="uploadWeights()">
         </div>
     </header>
 

@@ -700,6 +700,52 @@ async function loadModelsList() {
     }
 }
 
+// =============================================================
+//  Weights Upload (path A)
+// =============================================================
+
+async function uploadWeights() {
+    const input = document.getElementById('weightsInput');
+    const file = input.files[0];
+    if (!file) return;
+    const status = document.getElementById('weightsUploadStatus');
+    status.textContent = '上传中...';
+
+    const formData = new FormData();
+    formData.append('file', file);
+
+    try {
+        const r = await fetch('/api/upload_weights', { method: 'POST', body: formData });
+        const data = await r.json();
+        if (data.error) {
+            status.textContent = '';
+            alert('权重上传失败: ' + data.error + (data.hint ? '\n\n' + data.hint : ''));
+            return;
+        }
+        status.textContent = '已安装，服务重启中…';
+        // Poll /api/stats until models come up (or give up after ~30s).
+        let tries = 0;
+        const poll = setInterval(async () => {
+            tries++;
+            try {
+                const s = await (await fetch('/api/stats')).json();
+                if (s.tddnet_loaded || tries > 20) {
+                    clearInterval(poll);
+                    status.textContent = s.tddnet_loaded ? '✅ 权重已加载' : '⚠️ 重启后仍未加载';
+                    setTimeout(() => { status.textContent = ''; }, 4000);
+                }
+            } catch (e) {
+                // server is restarting; keep waiting
+            }
+        }, 1500);
+    } catch (e) {
+        status.textContent = '';
+        alert('权重上传失败: ' + e.message);
+    } finally {
+        input.value = '';
+    }
+}
+
 // Initial load
 loadModelsList();
 

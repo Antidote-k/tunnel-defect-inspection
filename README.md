@@ -39,6 +39,21 @@
 > `weights-TDDNet/`、`weights-TLCNet/`、`outputs/`、数据集 `病害训练集+正常状态/`。
 > 本地运行请保留你已有的权重目录；Codespaces 部署可通过 `WEIGHTS_URL` 环境变量自动拉取权重包。
 
+### 一键上传权重（Web UI）
+
+部署后无需 SSH，直接在浏览器上传权重包即可让模型生效：
+
+1. 点击右上角 **📦 上传权重** 按钮。
+2. 选择一个 ZIP，其顶层（或任意子目录）需包含：
+   ```
+   weights-TDDNet/best_epoch_weights.pth
+   weights-TLCNet/TLCNet_onefold_final.pt
+   ```
+3. 后端会自动校验结构、解压到正确位置，并**重启服务**以加载模型（约 2 秒）。
+4. 重启后侧边栏的 `TDDNet 检测` / `TLCNet 分类` 状态点会变绿（就绪）。
+
+对应接口：`POST /api/upload_weights`（字段名 `file`，仅接受 ZIP，单包上限 2 GB）。
+
 > 🔒 **`项目书.docx`（竞赛申报书）未纳入本公开仓库**，仅保留在本地工作区，以防泄露团队/学校信息。
 
 ## 🚀 本地运行

@@ -24,6 +24,7 @@ import threading
 import queue
 import base64
 import zipfile
+import shutil
 from pathlib import Path
 from datetime import datetime
 from collections import deque
@@ -32,6 +33,7 @@ import numpy as np
 import torch
 from flask import Flask, render_template, request, jsonify, Response, send_file
 from werkzeug.utils import secure_filename
+from werkzeug.serving import make_server
 
 # Lazy OpenCV import to avoid OpenCV/PyTorch ABI conflicts at startup.
 # cv2 is only loaded when video/camera/image endpoints actually need it.
@@ -52,7 +54,7 @@ from dataset_analyzer import inspect_dataset, find_datasets
 
 # --- Flask app ---
 app = Flask(__name__, template_folder='templates', static_folder='static')
-app.config['MAX_CONTENT_LENGTH'] = 200 * 1024 * 1024  # 200MB max upload
+app.config['MAX_CONTENT_LENGTH'] = 2 * 1024 * 1024 * 1024  # 2GB max upload (supports large weight bundles)
 UPLOAD_DIR = Path(__file__).resolve().parent / 'uploads'
 OUTPUT_DIR = BASE_DIR / 'outputs'
 UPLOAD_DIR.mkdir(exist_ok=True)
@@ -255,6 +257,53 @@ def _iou(x1a, y1a, x2a, y2a, x1b, y1b, x2b, y2b):
     area_a = (x2a - x1a) * (y2a - y1a)
     area_b = (x2b - x1b) * (y2b - y1b)
     return inter / (area_a + area_b - inter + 1e-8)
+
+
+def _find_dir(root, name):
+    """Return first directory named `name` under root (recursive), else None."""
+    root = Path(root)
+    for p in root.rglob(name):
+        if p.is_dir():
+            return p
+    return None
+
+
+def _safe_remove(path):
+    """Best-effort removal that never raises.
+
+    Some sandboxed environments intercept os.unlink and fail closed when no
+    recycle bin is available; wrapping cleanup here keeps the upload response
+    from 500-ing on a non-fatal temp-file cleanup.
+    """
+    try:
+        p = Path(path)
+        if p.is_dir():
+            shutil.rmtree(str(p), ignore_errors=True)
+        elif p.exists():
+            p.unlink()
+    except Exception:
+        pass
+
+
+def _restart_server(delay=2.0):
+    """Restart this Flask process in place so freshly uploaded weights load.
+
+    The restart happens in a background thread after `delay` seconds, giving
+    the current HTTP response time to flush to the client first. The listening
+    socket is closed first so the new process can bind the same port cleanly
+    (avoids "address already in use" on restart).
+    """
+    def _do():
+        time.sleep(delay)
+        if _server is not None:
+            try:
+                _server.shutdown()
+                _server.server_close()
+            except Exception:
+                pass
+        # Replace this process image with a fresh run of the same script.
+        os.execv(sys.executable, [sys.executable] + sys.argv)
+    threading.Thread(target=_do, daemon=True).start()
 
 
 def classify_crop(crop_bgr):
@@ -1079,6 +1128,96 @@ def list_models():
     return jsonify({'models': models})
 
 
+# ============================================================
+#  Weights Upload API (path A: one-click web UI weights install)
+# ============================================================
+
+@app.route('/api/upload_weights', methods=['POST'])
+def upload_weights():
+    """
+    Upload a ZIP containing weights-TDDNet/ and weights-TLCNet/ directories,
+    install them into the correct locations, then restart the server so the
+    models are (re)loaded.
+
+    Expected ZIP layout (weights dirs may sit at the top level or nested):
+        weights-TDDNet/best_epoch_weights.pth
+        weights-TLCNet/TLCNet_onefold_final.pt
+    """
+    if 'file' not in request.files:
+        return jsonify({'error': 'No file'}), 400
+    file = request.files['file']
+    if not file.filename.lower().endswith('.zip'):
+        return jsonify({'error': '仅支持 ZIP 压缩包，请将两个权重目录打包为 ZIP 上传。'}), 400
+
+    stamp = int(time.time())
+    zip_path = UPLOAD_DIR / f'weights_upload_{stamp}.zip'
+    tmp_dir = UPLOAD_DIR / f'weights_tmp_{stamp}'
+    file.save(str(zip_path))
+
+    try:
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(str(zip_path), 'r') as zf:
+            zf.extractall(str(tmp_dir))
+    except Exception as e:
+        _safe_remove(zip_path)
+        return jsonify({'error': f'解压失败: {e}'}), 500
+
+    tdd_src = _find_dir(tmp_dir, 'weights-TDDNet')
+    tlc_src = _find_dir(tmp_dir, 'weights-TLCNet')
+
+    problems = []
+    if tdd_src is None:
+        problems.append('压缩包内缺少 weights-TDDNet 目录')
+    elif not (tdd_src / 'best_epoch_weights.pth').exists():
+        problems.append('weights-TDDNet/best_epoch_weights.pth 未找到')
+    if tlc_src is None:
+        problems.append('压缩包内缺少 weights-TLCNet 目录')
+    elif not (tlc_src / 'TLCNet_onefold_final.pt').exists():
+        problems.append('weights-TLCNet/TLCNet_onefold_final.pt 未找到')
+
+    if problems:
+        shutil.rmtree(str(tmp_dir), ignore_errors=True)
+        _safe_remove(zip_path)
+        return jsonify({
+            'error': '权重结构校验失败：' + '；'.join(problems),
+            'hint': '请确认 ZIP 顶层（或任意子目录）包含 weights-TDDNet/ 与 weights-TLCNet/，'
+                    '且分别含 best_epoch_weights.pth 与 TLCNet_onefold_final.pt。'
+        }), 400
+
+    # Move into place (remove any prior weights first).
+    dest_tdd = BASE_DIR / 'weights-TDDNet'
+    dest_tlc = BASE_DIR / 'weights-TLCNet'
+    for dest in (dest_tdd, dest_tlc):
+        if dest.exists():
+            try:
+                shutil.rmtree(str(dest))
+            except Exception:
+                # Best-effort fallback: relocate the old dir aside so the new
+                # weights can still be moved in even if deletion is blocked
+                # (some sandboxes intercept rmtree and fail closed).
+                try:
+                    shutil.move(str(dest), str(dest.with_name(dest.name + f'.old_{stamp}')))
+                except Exception:
+                    pass
+    shutil.move(str(tdd_src), str(dest_tdd))
+    shutil.move(str(tlc_src), str(dest_tlc))
+
+    # Clean up temp artifacts (best-effort; never blocks the response).
+    _safe_remove(zip_path)
+    shutil.rmtree(str(tmp_dir), ignore_errors=True)
+
+    # Restart in the background so this HTTP response can flush first.
+    _restart_server(delay=2.0)
+
+    return jsonify({
+        'status': 'ok',
+        'message': '权重已安装到 weights-TDDNet / weights-TLCNet，服务将在约 2 秒后重启并加载模型。'
+                   '重启期间页面会自动重连，稍后刷新即可看到 TDDNet / TLCNet 状态变为「就绪」。',
+        'tddnet': 'weights-TDDNet/best_epoch_weights.pth',
+        'tlcnet': 'weights-TLCNet/TLCNet_onefold_final.pt',
+    })
+
+
 @app.route('/api/stats')
 def get_stats():
     """Return system stats."""
@@ -1093,6 +1232,10 @@ def get_stats():
 # ============================================================
 #  Startup
 # ============================================================
+
+# Server handle, used by the self-restart logic to free the port before exec.
+_server = None
+
 
 if __name__ == '__main__':
     # Port priority: CLI arg (--port N) > env PORT > default 5000.
@@ -1115,4 +1258,8 @@ if __name__ == '__main__':
     # Preload models
     load_models()
 
-    app.run(host='0.0.0.0', port=_port, debug=False, threaded=True)
+    # Use werkzeug.serving.make_server + serve_forever (instead of app.run) so
+    # we keep a handle on the listening socket. The weights-upload endpoint
+    # shuts it down before a self-restart, preventing "address already in use".
+    _server = make_server('0.0.0.0', _port, app, threaded=True)
+    _server.serve_forever()
