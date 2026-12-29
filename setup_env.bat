@@ -1,18 +1,29 @@
 @echo off
-chcp 65001 >nul
-cd /d "F:\揭榜挂帅"
-
-echo === 地铁病害智能巡检系统环境初始化 ===
-
-REM 使用已验证可用的受管默认环境（Python 3.13.14 + torch 2.13.0+cpu）
-REM 该环境已实测可正常加载 TDDNet / TLCNet 并运行 Web 服务，请勿改用 base 解释器
-REM （versions\3.13.12 下的 torch 安装曾出现 segfault，已被弃用）
-set PY="C:\Users\ASUS\.workbuddy\binaries\python\envs\default\Scripts\python.exe"
-
-echo 使用 Python: %PY%
-echo 安装依赖到受管默认环境...
-%PY% -m pip install -r requirements.txt
-
-echo.
-echo 安装完成。运行 run_webapp.bat 启动系统。
+setlocal
+cd /d "%~dp0"
+where python >nul 2>nul
+if errorlevel 1 (
+    echo [ERROR] Python was not found. Install Python 3.10-3.13 and enable "Add python.exe to PATH".
+    pause
+    exit /b 1
+)
+if not exist venv python -m venv venv
+echo Installing CPU PyTorch wheels first (avoids CUDA wheel bloat on CPU machines)...
+venv\Scripts\python.exe -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+if errorlevel 1 goto :fail
+venv\Scripts\python.exe -m pip install -r requirements.txt
+if errorlevel 1 goto :fail
+venv\Scripts\python.exe -c "import torch, torchvision, ultralytics, flask, cv2, numpy, yaml, PIL; print('ALL_IMPORTS_OK')"
+if errorlevel 1 goto :fail
+if not exist cv_detector\weights\classifier_best.pt (
+    echo Downloading CV inference weights (~48 MB) from GitHub Release...
+    venv\Scripts\python.exe scripts\download_cv_weights.py
+    if errorlevel 1 goto :fail
+)
+echo Setup complete. Run run_webapp.bat to start http://127.0.0.1:8080
 pause
+exit /b 0
+:fail
+echo Setup failed. Check network connectivity and re-run this script.
+pause
+exit /b 1

@@ -30,6 +30,10 @@ import zipfile
 import shutil
 import urllib.request
 import urllib.error
+import urllib.parse
+import uuid
+import ipaddress
+import stat as stat_module
 import socket
 from pathlib import Path
 from datetime import datetime
@@ -65,12 +69,17 @@ UPLOAD_DIR = Path(__file__).resolve().parent / 'uploads'
 OUTPUT_DIR = BASE_DIR / 'outputs'
 UPLOAD_DIR.mkdir(exist_ok=True)
 OUTPUT_DIR.mkdir(exist_ok=True)
+APP_MODE = os.environ.get('APP_MODE', 'full')  # 'full' or 'lite'
 
 # --- Global model state ---
 DEVICE = 'cuda' if torch.cuda.is_available() else 'cpu'
 TDDNET = None
 TLCNET = None
-CLASS_NAMES = ['裂缝', '渗漏水', '管片脱落', '扣件缺失', '扣件松动', '扣件断裂', '支架松脱', '异物侵限']
+CV_DETECTOR = None
+# 修正：原 CLASS_NAMES 顺序与标注 class.txt 不一致（permutation bug），
+# 现改为与 label/class.txt 一致的权威顺序（0..7）。
+CLASS_NAMES = ['扣件松动歪斜', '扣件断裂', '扣件缺失', '异物入侵',
+               '管线支架松脱', '管片破损掉块', '裂缝', '渗漏水']
 COLORS = [
     (0, 255, 0), (0, 255, 255), (255, 0, 0), (255, 255, 0),
     (255, 0, 255), (0, 128, 255), (255, 128, 0), (128, 255, 0),
@@ -108,6 +117,16 @@ def load_models():
             print(f'TLCNet not available: {e}')
             TLCNET = None
 
+    # 新检测后端（经典CV：二分类器 + 可选 YOLOv8n）。失败不影响旧管线。
+    global CV_DETECTOR
+    if CV_DETECTOR is None:
+        try:
+            from cv_detector.detector import get_detector
+            CV_DETECTOR = get_detector()
+        except Exception as e:
+            print(f'CV detector 不可用（将回退 TDDNet）：{e}')
+            CV_DETECTOR = None
+
 
 # --- Detection logic ---
 
@@ -141,13 +160,20 @@ def detect_objects(image_bgr, conf_thres=0.25, iou_thres=0.45, max_det=300, min_
     Includes sanity limits to prevent hallucination cascades on corrupted or
     adversarial inputs (e.g., a black/noise camera frame).
     """
+    # 新检测后端优先（视频/摄像头路径也走这里）
+    if CV_DETECTOR is not None and CV_DETECTOR.ready:
+        res = CV_DETECTOR.detect(image_bgr, yolo_conf=conf_thres)
+        return res['detections']
     if TDDNET is None:
         raise RuntimeError('TDDNet 权重未加载（缺失 weights-TDDNet/best_epoch_weights.pth）。'
                            '请上传权重或设置 WEIGHTS_URL 环境变量后重启服务。')
     h0, w0 = image_bgr.shape[:2]
     img_pp, _, (dw, dh) = letterbox(image_bgr, 640, auto=False)
     inp = img_pp[:, :, ::-1].transpose(2, 0, 1).copy()
-    inp = torch.from_numpy(inp).float().unsqueeze(0).to(DEVICE) / 255.0
+    # ⚠️ 关键修复 1：TDDNet 权重是在 **原始 [0,255] 输入范围** 下训练的。
+    # 旧代码这里除以 255 会把输入压到 [0,1]，导致 objectness 分支输出
+    # 恒为 ~0.003，于是「所有图片都检测不到」(显示无病害)。必须喂原始 [0,255]。
+    inp = torch.from_numpy(inp).float().unsqueeze(0).to(DEVICE)
 
     with torch.no_grad():
         preds = TDDNET(inp)
@@ -157,8 +183,6 @@ def detect_objects(image_bgr, conf_thres=0.25, iou_thres=0.45, max_det=300, min_
         B, C, H, W = feat.shape
         na, no = TDDNET.na, TDDNET.no
         nc = no - 5
-        stride_h = h0 / H
-        stride_w = w0 / W
 
         feat = feat.view(B, na, no, H, W).permute(0, 1, 3, 4, 2)
         box = feat[..., :4].sigmoid()
@@ -169,19 +193,28 @@ def detect_objects(image_bgr, conf_thres=0.25, iou_thres=0.45, max_det=300, min_
                                 torch.arange(W, device=DEVICE), indexing='ij')
         grid = torch.stack((gx, gy), -1).float()
 
-        # Decode normalized center; scale wh by stride (anchor-free decode).
-        box_xy = (box[..., :2] * 2 - 0.5 + grid) / torch.tensor([W, H], device=DEVICE)
-        box_wh = (box[..., 2:4] * 2) ** 2 * torch.tensor([stride_w, stride_h], device=DEVICE)
+        # ⚠️ 关键修复 2：解码单位必须一致。
+        # 旧代码把 box_xy 归一化到 [0,1]、却把 box_wh 当像素，二者相减导致框尺寸≈0，
+        # 被 min_box_size 全部过滤 -> 零检出。
+        # 正确做法（与训练时 dataset.py 的标签编码互逆）：box_xy/box_wh 均为
+        # 「640 空间归一化」，再还原到原图像素：cx_px = cx_norm*640 - dw, w_px = w_norm*640
+        box_xy = (box[..., :2] * 2 - 0.5 + grid) / float(H)
+        box_wh = (box[..., 2:4] * 2) ** 2 / float(H)
 
         cls_score, cls_id = cls.max(dim=-1)
         score = obj.squeeze(-1) * cls_score
         mask = score > conf_thres
 
         if mask.any():
-            x1 = (box_xy[..., 0] - box_wh[..., 0] / 2)
-            y1 = (box_xy[..., 1] - box_wh[..., 1] / 2)
-            x2 = (box_xy[..., 0] + box_wh[..., 0] / 2)
-            y2 = (box_xy[..., 1] + box_wh[..., 1] / 2)
+            cx_px = box_xy[..., 0] * 640 - dw
+            cy_px = box_xy[..., 1] * 640 - dh
+            w_px  = box_wh[..., 0] * 640
+            h_px  = box_wh[..., 1] * 640
+
+            x1 = cx_px - w_px / 2
+            y1 = cy_px - h_px / 2
+            x2 = cx_px + w_px / 2
+            y2 = cy_px + h_px / 2
 
             indices = mask[0].nonzero(as_tuple=False)
             boxes = torch.stack([
@@ -332,7 +365,7 @@ def draw_overlay(img, detections, line_width=2):
         cls_id = det['class_id'] % len(COLORS)
         color = COLORS[cls_id]
         cv2.rectangle(img, (x1, y1), (x2, y2), color, line_width)
-        label = f"{CLASS_NAMES[det['class_id'] % len(CLASS_NAMES)]} {det['confidence']:.2f}"
+        label = det.get('label') or f"{CLASS_NAMES[det['class_id'] % len(CLASS_NAMES)]} {det['confidence']:.2f}"
         cv2.putText(img, label, (x1, max(y1 - 8, 15)), cv2.FONT_HERSHEY_SIMPLEX,
                     0.5, color, 2)
         if 'cls_conf' in det:
@@ -348,7 +381,7 @@ def draw_overlay(img, detections, line_width=2):
 
 @app.route('/')
 def index():
-    return render_template('index.html')
+    return render_template('index.html', app_mode=APP_MODE)
 
 
 # ============================================================
@@ -369,8 +402,30 @@ def detect_image():
 
     h, w = img.shape[:2]
     load_models()
+
+    # 优先走新检测后端（经典CV：病害/正常 可靠分辨 + 定位）
+    if CV_DETECTOR is not None and CV_DETECTOR.ready:
+        res = CV_DETECTOR.detect(img)
+        detections = res['detections']
+        result_img = draw_overlay(img, detections)
+        _, buffer = cv2.imencode('.jpg', result_img, [cv2.IMWRITE_JPEG_QUALITY, 85])
+        img_b64 = base64.b64encode(buffer).decode('utf-8')
+        return jsonify({
+            'detections': detections,
+            'image': f'data:image/jpeg;base64,{img_b64}',
+            'count': res['count'],
+            'size': [w, h],
+            'has_disease': res['has_disease'],
+            'disease_prob': res['disease_prob'],
+            'backend': 'cv_detector',
+            'invalid_frame': res.get('invalid_frame', False),
+            'invalid_reason': res.get('invalid_reason'),
+            'frame_stats': res.get('frame_stats'),
+        })
+
+    # 旧 TDDNet 管线（回退）
     if TDDNET is None:
-        return jsonify({'error': 'TDDNet 权重未加载，无法检测。请放置 weights-TDDNet 权重或设置 WEIGHTS_URL 后重启服务。'}), 503
+        return jsonify({'error': 'TDDNet 权重未加载，且 CV 检测器不可用。请检查 cv_detector 权重。'}), 503
     detections = detect_objects(img)
 
     # Classify each detection
@@ -395,6 +450,7 @@ def detect_image():
         'image': f'data:image/jpeg;base64,{img_b64}',
         'count': len(detections),
         'size': [w, h],
+        'backend': 'tddnet',
     })
 
 
@@ -579,7 +635,7 @@ class CameraStream:
 
     def _detect_once(self, frame):
         try:
-            if TDDNET is None:
+            if TDDNET is None and not (CV_DETECTOR is not None and CV_DETECTOR.ready):
                 with self.lock:
                     self.last_detections = []
                 return
@@ -775,6 +831,8 @@ def _make_run_dir():
 @app.route('/api/train/start', methods=['POST'])
 def train_start():
     global training_state
+    if APP_MODE == 'lite':
+        return jsonify({'error': '当前为轻量推理版，未启用训练功能。训练请使用完整工程版 tunnel-defect-inspection。'}), 403
     if training_state['running']:
         return jsonify({'error': 'Training already running'}), 409
 
@@ -1117,6 +1175,7 @@ def list_models():
     weight_dirs = [
         BASE_DIR / 'weights-TDDNet',
         BASE_DIR / 'weights-TLCNet',
+        BASE_DIR / 'cv_detector' / 'weights',
         OUTPUT_DIR / 'checkpoints',
     ]
     models = []
@@ -1155,198 +1214,227 @@ def list_models():
 #  enforces the same MAX_CONTENT_LENGTH cap as the upload path, so a runaway
 #  link can never OOM the process.
 
-WEIGHTS_MAX_BYTES = 2 * 1024 * 1024 * 1024   # 2 GB
+WEIGHTS_MAX_BYTES = 2 * 1024 * 1024 * 1024   # 2 GB compressed download/upload cap
+WEIGHTS_MAX_UNCOMPRESSED_BYTES = 4 * 1024 * 1024 * 1024  # 4 GB zip-bomb guard
 WEIGHTS_DOWNLOAD_TIMEOUT = 600              # seconds (10 min)
 
 
-def _install_zip(zip_path, source='upload'):
-    """Install weights from a zip on disk. Returns (status, http_code, payload).
+def _safe_extract_zip(zip_path, dest_dir):
+    """Extract a zip without path traversal, symlinks, or zip-bomb expansion."""
+    dest_dir = Path(dest_dir).resolve()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    total_size = 0
+    with zipfile.ZipFile(str(zip_path), 'r') as zf:
+        infos = zf.infolist()
+        if len(infos) > 10000:
+            raise ValueError('ZIP 内文件条目过多（>10000）')
+        for info in infos:
+            total_size += info.file_size
+            if total_size > WEIGHTS_MAX_UNCOMPRESSED_BYTES:
+                raise ValueError('ZIP 解压后总大小超过安全上限（4 GB）')
+            # Normalize backslashes and reject absolute/drive/../ paths.
+            name = info.filename.replace('\\', '/')
+            pure = Path(name)
+            parts = [p for p in name.split('/') if p]
+            if name.startswith('/') or (parts and ':' in parts[0]) or '..' in parts or str(pure).startswith('..'):
+                raise ValueError(f'ZIP 含不安全路径: {info.filename}')
+            mode = (info.external_attr >> 16) & 0xFFFF
+            if stat_module.S_ISLNK(mode):
+                raise ValueError(f'ZIP 不允许包含符号链接: {info.filename}')
+            target = (dest_dir / Path(*parts)).resolve() if parts else dest_dir
+            if target != dest_dir and dest_dir not in target.parents:
+                raise ValueError(f'ZIP 路径越界: {info.filename}')
+        zf.extractall(str(dest_dir))
 
-    `source` is just a label for log/error messages ('upload' or 'download').
-    On success, kicks off a background self-restart.
+
+def _validate_download_url(url):
+    """Allow only public http(s) destinations; block loopback/LAN/metadata SSRF targets."""
+    parsed = urllib.parse.urlparse(url)
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+        raise ValueError('仅支持带有效域名的 http(s) URL')
+    if parsed.username or parsed.password:
+        raise ValueError('URL 不允许内嵌用户名或密码')
+    port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as e:
+        raise ValueError(f'域名解析失败: {parsed.hostname}') from e
+    if not infos:
+        raise ValueError(f'域名无可用 IP: {parsed.hostname}')
+    for info in infos:
+        ip = ipaddress.ip_address(info[4][0])
+        if (not ip.is_global) or ip.is_multicast or ip.is_unspecified:
+            raise ValueError(f'出于安全考虑禁止访问内网/本机/保留地址: {ip}')
+    return url
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urljoin(req.full_url, newurl)
+        _validate_download_url(target)
+        return super().redirect_request(req, fp, code, msg, headers, target)
+
+
+def _copy_atomic(src, dst):
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(dst.name + f'.tmp_{uuid.uuid4().hex[:8]}')
+    shutil.copy2(str(src), str(tmp))
+    os.replace(str(tmp), str(dst))
+
+
+def _install_zip(zip_path, source='upload'):
+    """Install CV and/or TDDNet+TLCNet weights from a validated zip, then restart.
+
+    Only known weight/config filenames are copied into place; code files in the
+    archive (for example webapp/*.py or cv_detector/detector.py) are never installed.
     """
     zip_path = Path(zip_path)
-    stamp = int(time.time())
-    tmp_dir = UPLOAD_DIR / f'weights_tmp_{stamp}'
+    tmp_dir = UPLOAD_DIR / f'weights_tmp_{uuid.uuid4().hex}'
 
-    # 1) Extract.
     try:
-        tmp_dir.mkdir(parents=True, exist_ok=True)
-        with zipfile.ZipFile(str(zip_path), 'r') as zf:
-            zf.extractall(str(tmp_dir))
-    except zipfile.BadZipFile as e:
+        _safe_extract_zip(zip_path, tmp_dir)
+    except (zipfile.BadZipFile, ValueError) as e:
         _safe_remove(zip_path)
-        shutil.rmtree(str(tmp_dir), ignore_errors=True)
-        return ('error', 400, {'error': f'ZIP 文件无效: {e}。请确认下载完整、未损坏。'})
+        _safe_remove(tmp_dir)
+        return ('error', 400, {'error': f'ZIP 校验失败: {e}'})
     except Exception as e:
         _safe_remove(zip_path)
-        shutil.rmtree(str(tmp_dir), ignore_errors=True)
-        return ('error', 500, {'error': f'解压失败 ({source}): {e}'})
+        _safe_remove(tmp_dir)
+        return ('error', 500, {'error': f'解压失败 ({source}): {type(e).__name__}: {e}'})
 
-    # 2) Locate weight dirs.
-    tdd_src = _find_dir(tmp_dir, 'weights-TDDNet')
-    tlc_src = _find_dir(tmp_dir, 'weights-TLCNet')
+    try:
+        cv_dir = _find_dir(tmp_dir, 'cv_detector')
+        cv_weights_src = cv_dir / 'weights' if cv_dir else None
+        has_cv = bool(
+            cv_weights_src and (cv_weights_src / 'classifier_best.pt').is_file()
+            and (cv_dir / 'classifier_config.json').is_file()
+        )
+        if cv_dir and (cv_dir / 'classifier_config.json').is_file():
+            json.loads((cv_dir / 'classifier_config.json').read_text(encoding='utf-8'))
 
-    problems = []
-    if tdd_src is None:
-        problems.append('压缩包内缺少 weights-TDDNet 目录')
-    elif not (tdd_src / 'best_epoch_weights.pth').exists():
-        problems.append('weights-TDDNet/best_epoch_weights.pth 未找到')
-    if tlc_src is None:
-        problems.append('压缩包内缺少 weights-TLCNet 目录')
-    elif not (tlc_src / 'TLCNet_onefold_final.pt').exists():
-        problems.append('weights-TLCNet/TLCNet_onefold_final.pt 未找到')
+        tdd_src = _find_dir(tmp_dir, 'weights-TDDNet')
+        tlc_src = _find_dir(tmp_dir, 'weights-TLCNet')
+        has_tdd_file = bool(tdd_src and (tdd_src / 'best_epoch_weights.pth').is_file())
+        has_tlc_file = bool(tlc_src and (tlc_src / 'TLCNet_onefold_final.pt').is_file())
+        has_tdd = has_tdd_file and has_tlc_file
 
-    if problems:
-        shutil.rmtree(str(tmp_dir), ignore_errors=True)
+        if (tdd_src or tlc_src) and not has_tdd:
+            return ('error', 400, {
+                'error': 'TDDNet/TLCNet 权重结构不完整，未写入任何文件。',
+                'hint': '需要同时包含 weights-TDDNet/best_epoch_weights.pth 与 weights-TLCNet/TLCNet_onefold_final.pt。',
+            })
+        if not has_cv and not has_tdd:
+            return ('error', 400, {
+                'error': '未识别到有效权重结构，未写入任何文件。',
+                'hint': 'CV 权重包需含 cv_detector/weights/classifier_best.pt 与 cv_detector/classifier_config.json；'
+                        'TDD 权重包需含 weights-TDDNet/best_epoch_weights.pth 与 weights-TLCNet/TLCNet_onefold_final.pt。',
+            })
+
+        installed = []
+        if has_cv:
+            cv_dst_w = BASE_DIR / 'cv_detector' / 'weights'
+            _copy_atomic(cv_weights_src / 'classifier_best.pt', cv_dst_w / 'classifier_best.pt')
+            installed.append('cv_detector/weights/classifier_best.pt')
+            if (cv_weights_src / 'yolov8n_defect.pt').is_file():
+                _copy_atomic(cv_weights_src / 'yolov8n_defect.pt', cv_dst_w / 'yolov8n_defect.pt')
+                installed.append('cv_detector/weights/yolov8n_defect.pt')
+            _copy_atomic(cv_dir / 'classifier_config.json', BASE_DIR / 'cv_detector' / 'classifier_config.json')
+            installed.append('cv_detector/classifier_config.json')
+
+        if has_tdd:
+            _copy_atomic(tdd_src / 'best_epoch_weights.pth', BASE_DIR / 'weights-TDDNet' / 'best_epoch_weights.pth')
+            _copy_atomic(tlc_src / 'TLCNet_onefold_final.pt', BASE_DIR / 'weights-TLCNet' / 'TLCNet_onefold_final.pt')
+            installed.extend([
+                'weights-TDDNet/best_epoch_weights.pth',
+                'weights-TLCNet/TLCNet_onefold_final.pt',
+            ])
+    except (ValueError, json.JSONDecodeError) as e:
+        return ('error', 400, {'error': f'权重配置校验失败: {e}'})
+    finally:
+        _safe_remove(tmp_dir)
         _safe_remove(zip_path)
-        return ('error', 400, {
-            'error': '权重结构校验失败：' + '；'.join(problems),
-            'hint': '请确认 ZIP 顶层（或任意子目录）包含 weights-TDDNet/ 与 weights-TLCNet/，'
-                    '且分别含 best_epoch_weights.pth 与 TLCNet_onefold_final.pt。',
-        })
 
-    # 3) Move into place (remove any prior weights first).
-    dest_tdd = BASE_DIR / 'weights-TDDNet'
-    dest_tlc = BASE_DIR / 'weights-TLCNet'
-    for dest in (dest_tdd, dest_tlc):
-        if dest.exists():
-            try:
-                shutil.rmtree(str(dest))
-            except Exception:
-                try:
-                    shutil.move(str(dest), str(dest.with_name(dest.name + f'.old_{stamp}')))
-                except Exception:
-                    pass
-    shutil.move(str(tdd_src), str(dest_tdd))
-    shutil.move(str(tlc_src), str(dest_tlc))
-
-    # 4) Best-effort cleanup of temp artifacts.
-    _safe_remove(zip_path)
-    shutil.rmtree(str(tmp_dir), ignore_errors=True)
-
-    # 5) Schedule restart so the new weights are loaded.
     _restart_server(delay=2.0)
-
     return ('ok', 200, {
         'status': 'ok',
-        'message': '权重已安装到 weights-TDDNet / weights-TLCNet，服务将在约 2 秒后重启并加载模型。'
-                   '重启期间页面会自动重连，稍后刷新即可看到 TDDNet / TLCNet 状态变为「就绪」。',
-        'tddnet': 'weights-TDDNet/best_epoch_weights.pth',
-        'tlcnet': 'weights-TLCNet/TLCNet_onefold_final.pt',
+        'installed': installed,
+        'message': '权重已安装（仅写入权重与配置文件），服务将在约 2 秒后重启并加载。',
         'source': source,
     })
 
 
 @app.route('/api/upload_weights', methods=['POST'])
 def upload_weights():
-    """
-    Upload a ZIP containing weights-TDDNet/ and weights-TLCNet/ directories,
-    install them into the correct locations, then restart the server so the
-    models are (re)loaded.
-
-    Expected ZIP layout (weights dirs may sit at the top level or nested):
-        weights-TDDNet/best_epoch_weights.pth
-        weights-TLCNet/TLCNet_onefold_final.pt
-    """
+    """Upload a CV weight bundle or a TDDNet+TLCNet bundle as ZIP."""
     if 'file' not in request.files:
         return jsonify({'error': 'No file'}), 400
     file = request.files['file']
     if not file.filename.lower().endswith('.zip'):
-        return jsonify({'error': '仅支持 ZIP 压缩包，请将两个权重目录打包为 ZIP 上传。'}), 400
-
-    stamp = int(time.time())
-    zip_path = UPLOAD_DIR / f'weights_upload_{stamp}.zip'
+        return jsonify({'error': '仅支持 ZIP 压缩包。'}), 400
+    zip_path = UPLOAD_DIR / f'weights_upload_{uuid.uuid4().hex}.zip'
     file.save(str(zip_path))
-
     _, code, payload = _install_zip(zip_path, source='upload')
     return jsonify(payload), code
 
 
 @app.route('/api/download_weights', methods=['POST'])
 def download_weights():
-    """
-    Server-side download of a weights zip from a URL, then install.
-
-    Request body (JSON):
-        { "url": "https://github.com/<owner>/<repo>/releases/download/<tag>/<file>.zip" }
-
-    The browser only sends a tiny JSON payload (a few hundred bytes), so this
-    path bypasses the Codespaces port-forward upload size cap that breaks the
-    multipart /api/upload_weights route for large weight bundles.
-    """
+    """Server-side download of a public weights ZIP (SSRF- and size-guarded)."""
     body = request.get_json(silent=True) or {}
     url = (body.get('url') or '').strip()
     if not url:
-        return jsonify({'error': '请提供 url 字段，指向 weights-bundle.zip 的直链（如 GitHub Release asset URL）。'}), 400
-    if not (url.startswith('http://') or url.startswith('https://')):
-        return jsonify({'error': '仅支持 http(s) 链接。'}), 400
+        return jsonify({'error': '请提供 url 字段，指向权重 ZIP 的公开直链。'}), 400
+    try:
+        _validate_download_url(url)
+    except ValueError as e:
+        return jsonify({'error': f'URL 安全校验未通过: {e}'}), 400
 
-    # GitHub Release assets redirect (302) to a S3-backed download URL, and the
-    # final URL exposes the file as attachment; urllib follows redirects by
-    # default but does NOT propagate the User-Agent, which makes GH's edge
-    # return 403 for "suspicious" downloads. Set a UA explicitly.
-    req = urllib.request.Request(url, headers={'User-Agent': 'tunnel-defect-inspection/1.0'})
-
-    stamp = int(time.time())
-    zip_path = UPLOAD_DIR / f'weights_download_{stamp}.zip'
+    req = urllib.request.Request(url, headers={'User-Agent': 'tunnel-defect-inspection/1.1'})
+    opener = urllib.request.build_opener(_SafeRedirectHandler())
+    zip_path = UPLOAD_DIR / f'weights_download_{uuid.uuid4().hex}.zip'
     bytes_done = 0
     try:
-        socket.setdefaulttimeout(WEIGHTS_DOWNLOAD_TIMEOUT)
-        with urllib.request.urlopen(req, timeout=WEIGHTS_DOWNLOAD_TIMEOUT) as resp:
-            # Sanity check: Content-Length, if advertised.
+        with opener.open(req, timeout=WEIGHTS_DOWNLOAD_TIMEOUT) as resp:
             cl = resp.headers.get('Content-Length')
             if cl and cl.isdigit() and int(cl) > WEIGHTS_MAX_BYTES:
-                return jsonify({
-                    'error': f'远程文件过大: {int(cl)/1e6:.1f} MB（上限 {WEIGHTS_MAX_BYTES//1e6} MB）',
-                    'hint': '请确认 URL 指向正确的 zip，而不是源码压缩包。',
-                }), 400
-
-            # Some hosting providers (e.g. Cloudflare) use chunked transfer
-            # without Content-Length; we still stream to disk and cap on the fly.
+                return jsonify({'error': f'远程文件过大: {int(cl)/1e6:.1f} MB'}), 400
             with open(str(zip_path), 'wb') as out:
                 while True:
-                    chunk = resp.read(1024 * 256)   # 256 KB
+                    chunk = resp.read(1024 * 256)
                     if not chunk:
                         break
                     bytes_done += len(chunk)
                     if bytes_done > WEIGHTS_MAX_BYTES:
                         out.close()
                         _safe_remove(zip_path)
-                        return jsonify({
-                            'error': f'下载超过 {WEIGHTS_MAX_BYTES//1e6} MB 上限，已中止。',
-                        }), 400
+                        return jsonify({'error': f'下载超过 {WEIGHTS_MAX_BYTES//1e6:.0f} MB 上限，已中止。'}), 400
                     out.write(chunk)
+    except ValueError as e:
+        _safe_remove(zip_path)
+        return jsonify({'error': f'重定向 URL 安全校验未通过: {e}'}), 400
     except urllib.error.HTTPError as e:
         _safe_remove(zip_path)
-        return jsonify({
-            'error': f'下载失败: HTTP {e.code} {e.reason}',
-            'hint': '请确认 URL 公开可访问（用浏览器试一下能否下载）。如果是 GitHub Release，注意选 "Assets" 下的文件链接，而不是 release 页面 URL。',
-            'url': url,
-        }), 502
+        return jsonify({'error': f'下载失败: HTTP {e.code} {e.reason}', 'url': url}), 502
     except urllib.error.URLError as e:
         _safe_remove(zip_path)
-        return jsonify({'error': f'下载失败: {e.reason}（网络问题或 URL 无效）', 'url': url}), 502
+        return jsonify({'error': f'下载失败: {e.reason}', 'url': url}), 502
     except (socket.timeout, TimeoutError):
         _safe_remove(zip_path)
-        return jsonify({'error': f'下载超时（>{WEIGHTS_DOWNLOAD_TIMEOUT}s），请检查 URL 是否可访问。', 'url': url}), 504
+        return jsonify({'error': f'下载超时（>{WEIGHTS_DOWNLOAD_TIMEOUT}s）', 'url': url}), 504
     except Exception as e:
         _safe_remove(zip_path)
         return jsonify({'error': f'下载异常: {type(e).__name__}: {e}', 'url': url}), 500
 
-    if bytes_done < 1024 * 1024:
-        # < 1 MB: almost certainly an HTML error page rather than a zip.
+    if not zipfile.is_zipfile(str(zip_path)):
         _safe_remove(zip_path)
-        return jsonify({
-            'error': f'下载内容仅 {bytes_done} 字节，不是有效 zip（可能是 HTML 错误页或登录墙）。',
-            'hint': '请用浏览器直接打开 URL 验证；GitHub Release 需用 Assets 直链。',
-        }), 400
+        return jsonify({'error': '下载内容不是有效的 ZIP 文件（可能是 HTML 页面或损坏文件）。'}), 400
 
     app.logger.info('download_weights: fetched %d bytes from %s', bytes_done, url)
     _, code, payload = _install_zip(zip_path, source='download')
     payload['bytes'] = bytes_done
     payload['url'] = url
     return jsonify(payload), code
+
 
 
 @app.route('/api/stats')
@@ -1356,6 +1444,7 @@ def get_stats():
         'device': DEVICE,
         'tddnet_loaded': TDDNET is not None,
         'tlcnet_loaded': TLCNET is not None,
+        'cv_detector_loaded': (CV_DETECTOR is not None and getattr(CV_DETECTOR, 'ready', False)),
         'training_running': training_state['running'],
     })
 
@@ -1369,28 +1458,25 @@ _server = None
 
 
 if __name__ == '__main__':
-    # Port priority: CLI arg (--port N) > env PORT > default 5000.
+    # Port priority: --port > env PORT > 5000; host priority: --host > env HOST > 127.0.0.1.
     _port = int(os.environ.get('PORT', 5000))
+    _host = os.environ.get('HOST', '127.0.0.1')
     for _i, _arg in enumerate(sys.argv):
         if _arg == '--port' and _i + 1 < len(sys.argv):
             try:
                 _port = int(sys.argv[_i + 1])
             except ValueError:
                 pass
+        elif _arg == '--host' and _i + 1 < len(sys.argv):
+            _host = sys.argv[_i + 1]
 
     print('=' * 60)
     print('  地铁多领域病害综合智能巡检系统')
     print('  Metro Tunnel Defect Inspection System')
-    print('=' * 60)
-    print(f'  Device: {DEVICE}')
+    print(f'  Mode: {APP_MODE} | Device: {DEVICE}')
     print(f'  Open: http://localhost:{_port}')
     print('=' * 60)
 
-    # Preload models
     load_models()
-
-    # Use werkzeug.serving.make_server + serve_forever (instead of app.run) so
-    # we keep a handle on the listening socket. The weights-upload endpoint
-    # shuts it down before a self-restart, preventing "address already in use".
-    _server = make_server('0.0.0.0', _port, app, threaded=True)
+    _server = make_server(_host, _port, app, threaded=True)
     _server.serve_forever()

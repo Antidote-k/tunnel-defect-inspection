@@ -1,14 +1,14 @@
 @echo off
-chcp 65001 >nul
-cd /d "F:\揭榜挂帅"
-
-set PYTHONIOENCODING=utf-8
-set KMP_DUPLICATE_LIB_OK=TRUE
-set PORT=8080
-
-REM 使用默认虚拟环境（或项目独立环境）
-set PY="C:\Users\ASUS\.workbuddy\binaries\python\envs\default\Scripts\python.exe"
-if exist ".venv\Scripts\python.exe" set PY=".venv\Scripts\python.exe"
-
-%PY% webapp\app.py
+setlocal
+cd /d "%~dp0"
+if not exist venv\Scripts\python.exe (
+    echo Environment not found. Run setup_env.bat first.
+    pause
+    exit /b 1
+)
+if "%PORT%"=="" set PORT=8080
+if "%HOST%"=="" set HOST=127.0.0.1
+echo Starting server on http://localhost:%PORT% (bound to %HOST%)...
+start "" cmd /c "timeout /t 6 >nul && start http://127.0.0.1:%PORT%"
+venv\Scripts\python.exe webapp\app.py --host %HOST% --port %PORT%
 pause

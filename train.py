@@ -8,7 +8,7 @@ Supports:
 - Loading pretrained weights (state_dict)
 - Fine-tuning with frozen backbone (optional)
 - YOLO-style detection loss
-- Validation mAP computation
+- Validation loss loop is currently a placeholder (mAP is NOT computed); checkpoints use training loss
 - Checkpoint saving to outputs/
 """
 
@@ -237,11 +237,11 @@ def main(args):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='TDDNet Training')
-    parser.add_argument('--data', type=str, default='F:/揭榜挂帅/病害训练集+正常状态.zip',
+    parser.add_argument('--data', type=str, default='病害训练集+正常状态.zip',
                         help='Path to training data zip')
-    parser.add_argument('--weights', type=str, default='F:/揭榜挂帅/weights-TDDNet/best_epoch_weights.pth',
+    parser.add_argument('--weights', type=str, default='weights-TDDNet/best_epoch_weights.pth',
                         help='Path to pretrained weights')
-    parser.add_argument('--output-dir', type=str, default='F:/揭榜挂帅/outputs',
+    parser.add_argument('--output-dir', type=str, default='outputs',
                         help='Output directory for checkpoints')
     parser.add_argument('--num-classes', type=int, default=3,
                         help='Number of defect classes')

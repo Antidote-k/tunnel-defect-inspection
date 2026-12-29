@@ -98,7 +98,7 @@ def main():
         for t in ["detect", "camera", "video", "train"]:
             page.click(f'.nav-item[data-tab="{t}"]')
             page.wait_for_timeout(600)
-            page.screenshot(path=f"F:/揭榜挂帅/webapp/verify_{t}.png")
+            page.screenshot(path=f"webapp/verify_{t}.png")
 
         browser.close()
 

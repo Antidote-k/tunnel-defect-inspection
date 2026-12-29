@@ -1,4 +1,4 @@
-# ===== Python =====
+# Python
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -6,42 +6,44 @@ __pycache__/
 .venv/
 venv/
 
-# ===== Model weights (large, ~900MB+; do NOT commit) =====
+# Model weights and bundles (distributed via GitHub Releases)
 weights-TDDNet/
 weights-TLCNet/
-outputs/
+cv_detector/weights/
 *.pth
 *.pt
 *.ckpt
-
-# ===== Dataset (large, ~260MB; do NOT commit) =====
-病害训练集+正常状态.zip
-病害训练集+正常状态/
-
-# ===== Weights bundle (large; do NOT commit) =====
+*.onnx
 weights-bundle.zip
 weights-*.zip
+cv-weights*.zip
 
-# ===== Runtime / logs =====
+# Datasets and competition private materials (do NOT publish)
+病害训练集+正常状态/
+病害训练集+正常状态.zip
+项目书.docx
+软著申报包/
+*.docx
+
+# Runtime outputs and logs
+outputs/
 *.log
-server.log
 webapp/server.log
-
-# ===== Uploads (user temp files) =====
 webapp/uploads/*
 !webapp/uploads/.gitkeep
-
-# ===== Verification screenshots (transient) =====
 verify_*.png
 webapp/verify_*.png
 
-# ===== OS / editor =====
+# Secrets and local settings
+.env
+.env.*
+!.env.example
+*.local.json
+.workbuddy/
+
+# OS / editor
 .DS_Store
 Thumbs.db
 *.swp
-*.idea/
+.idea/
 .vscode/
-.workbuddy/
-
-# ===== Project book (privacy: do NOT publish to public repo) =====
-项目书.docx

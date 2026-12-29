@@ -219,7 +219,7 @@ def main(args):
     # Load model
     print(f'Loading model from {args.weights}...')
     model = TDDNet(num_classes=args.num_classes).to(device)
-    state_dict = torch.load(args.weights, map_location=device)
+    state_dict = torch.load(args.weights, map_location=device, weights_only=True)
     model.load_backbone_weights(state_dict)
     model.eval()
     print('Model loaded.')
@@ -305,11 +305,11 @@ def process_and_display(model, img, device, args, class_names):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description='TDDNet Inference')
     parser.add_argument('--weights', type=str,
-                        default='F:/揭榜挂帅/weights-TDDNet/best_epoch_weights.pth',
+                        default='weights-TDDNet/best_epoch_weights.pth',
                         help='Model weights path')
     parser.add_argument('--source', type=str, default='0',
                         help='Image path / folder / webcam (0)')
-    parser.add_argument('--output', type=str, default='F:/揭榜挂帅/outputs/detections',
+    parser.add_argument('--output', type=str, default='outputs/detections',
                         help='Output directory for results')
     parser.add_argument('--img-size', type=int, default=640,
                         help='Inference image size')

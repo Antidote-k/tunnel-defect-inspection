@@ -8,7 +8,7 @@
     "codespaces": {
       "ports": {
         "8080": {
-          "visibility": "public",
+          "visibility": "private",
           "label": "隧道病害巡检 Web"
         }
       }

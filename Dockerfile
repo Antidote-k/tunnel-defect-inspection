@@ -1,24 +1,18 @@
 FROM python:3.11-slim
 
 WORKDIR /app
-
-# System libraries required by OpenCV / numpy at runtime
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    libgl1 \
-    libglib2.0-0 \
+RUN apt-get update && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
 
-# Install Python deps (torch pulled from the CPU wheel index to keep image lean)
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu \
-    "torch>=2.2,<2.6"
+RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu \
+    && pip install --no-cache-dir -r requirements.txt
 
-# Copy application source (weights/datasets are gitignored and must be mounted/provided)
+COPY scripts scripts
+ARG CV_WEIGHTS_URL="https://github.com/Antidote-k/tunnel-defect-inspection/releases/download/v1.1.0/cv-weights.zip"
+RUN if [ -n "$CV_WEIGHTS_URL" ]; then python scripts/download_cv_weights.py --url "$CV_WEIGHTS_URL"; fi
+
 COPY . .
-
-# App reads PORT from env (default 8080); binds 0.0.0.0
-ENV PORT=8080
+ENV PORT=8080 HOST=0.0.0.0 APP_MODE=full
 EXPOSE 8080
-
 CMD ["python", "webapp/app.py"]

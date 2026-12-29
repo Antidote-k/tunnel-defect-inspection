@@ -1,27 +1,14 @@
-# 地铁病害智能巡检系统 — Python 依赖
-#
-# 本地（受管默认环境）已实测：Python 3.13.14 + torch 2.13.0+cpu 可直接加载
-# TDDNet / TLCNet，无需经本文件安装。
-#
-# 部署/新建环境说明：
-#   - torch 此处使用 PyPI 可安装的版本范围（标准 PyPI 轮子含 CUDA；CPU 部署请
-#     改用 PyTorch CPU 索引，见 Dockerfile）。
-#   - OpenCV 在容器中建议用 opencv-python-headless 减少依赖。
-
-flask>=2.3.0
-numpy>=1.26,<2.3
+# Python dependencies for both CV inference and the experimental TDDNet pipeline.
+# CPU-only environments can pre-install torch + torchvision from:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+flask>=2.3.0,<4
+numpy>=1.26,<3
 pillow>=10.0.0
 tqdm>=4.65.0
-
-# dataset_analyzer.py 在 webapp/app.py 启动时 import（yaml 顶层使用），
-# 缺这个包会让 Flask 进程在启动阶段直接崩溃。
 pyyaml>=6.0
-
-# PyTorch：标准 PyPI 安装（Linux 默认 CUDA 轮子）。
-# 纯 CPU 部署（容器/云函数）请用：
-#   pip install torch --index-url https://download.pytorch.org/whl/cpu
-torch>=2.2,<2.6
-
-# OpenCV（webapp 中已懒加载，训练走 PIL，降低冲突概率）
-# 容器/无 GUI 环境必须使用 headless 版（无需 libGL）
-opencv-python-headless>=4.10.0
+requests>=2.31.0
+torch>=2.2
+torchvision>=0.17
+# YOLOv8n backend; pulls opencv-python. Do not mix with opencv-python-headless.
+# Licensed under AGPL-3.0 (or commercial license from Ultralytics).
+ultralytics>=8.1.0

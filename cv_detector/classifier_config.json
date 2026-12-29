@@ -1,0 +1,36 @@
+{
+  "type": "resnet18_binary_disease",
+  "threshold": 0.31177474558353424,
+  "auc": 1.0,
+  "img_size": 224,
+  "class_names": [
+    "扣件松动歪斜",
+    "扣件断裂",
+    "扣件缺失",
+    "异物入侵",
+    "管线支架松脱",
+    "管片破损掉块",
+    "裂缝",
+    "渗漏水"
+  ],
+  "device": "cpu",
+  "mean": [
+    0.485,
+    0.456,
+    0.406
+  ],
+  "std": [
+    0.229,
+    0.224,
+    0.225
+  ],
+  "calibrated_on": "val",
+  "frame_validity": {
+    "enabled": true,
+    "min_mean": 12,
+    "max_mean": 248,
+    "min_std": 8,
+    "max_blur_ratio": 1.8,
+    "note": "入口帧有效性闸门(OOD防御)：过暗(<min_mean)/过曝(>max_mean)/无纹理(std<min_std)/纯噪点(blur_ratio>max_blur_ratio)的非隧道图直接判为无效帧，不进入分类器，杜绝黑屏/空图被误检为病害。"
+  }
+}

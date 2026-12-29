@@ -4,7 +4,8 @@
  * Tabs: Image Detection | Camera | Video | Training
  */
 
-const CLASS_NAMES = ['裂缝', '渗漏水', '管片脱落', '扣件缺失', '扣件松动', '扣件断裂', '支架松脱', '异物侵限'];
+// Authoritative 8-class order verified against yolov8n_defect.pt model.names.
+const CLASS_NAMES = ['扣件松动歪斜', '扣件断裂', '扣件缺失', '异物入侵', '管线支架松脱', '管片破损掉块', '裂缝', '渗漏水'];
 const DOMAIN_NAMES = ['土建', '设备', '轨道'];
 const DOMAIN_COLORS = ['tag-tujian', 'tag-shebei', 'tag-guidao'];
 
@@ -35,13 +36,25 @@ async function refreshStatus() {
     try {
         const r = await fetch('/api/stats');
         const s = await r.json();
-        document.getElementById('dotTddnet').className = 'dot ' + (s.tddnet_loaded ? 'on' : 'off');
-        document.getElementById('dotTlcnet').className = 'dot ' + (s.tlcnet_loaded ? 'on' : 'off');
+        const cvOk = !!s.cv_detector_loaded;
+        const tddOk = !!s.tddnet_loaded;
+        const tlcOk = !!s.tlcnet_loaded;
+        const setDot = (dotId, textId, ok) => {
+            const dot = document.getElementById(dotId);
+            const txt = document.getElementById(textId);
+            if (dot) dot.className = 'dot ' + (ok ? 'on' : 'off');
+            if (txt) txt.textContent = ok ? '就绪' : '未加载';
+        };
+        setDot('dotCv', 'cvStatusText', cvOk);
+        setDot('dotTddnet', 'tddStatusText', tddOk);
+        setDot('dotTlcnet', 'tlcStatusText', tlcOk);
+        const mainCard = document.getElementById('modelCardMain');
+        const subCard = document.getElementById('modelCardSub');
+        if (mainCard) mainCard.textContent = cvOk ? 'CV 双模型' : (tddOk ? 'TDDNet' : '未就绪');
+        if (subCard) subCard.textContent = cvOk ? 'CV 优先' : (tddOk ? '回退管线' : '缺权重');
         const trainStatus = document.getElementById('trainStatus');
-        if (s.training_running) {
-            trainStatus.innerHTML = '<span class="dot on"></span> 训练中';
-        } else {
-            trainStatus.innerHTML = '';
+        if (trainStatus) {
+            trainStatus.innerHTML = s.training_running ? '<span class="dot on"></span> 训练中' : '';
         }
     } catch(e) {}
 }
@@ -122,34 +135,66 @@ async function detectImage() {
         const data = await r.json();
         if (data.error) { alert(data.error); resetImageUpload(); return; }
 
-        const domainCounts = [0,0,0];
-        data.detections.forEach(d => { domainCounts[d.class_id % 3] = (domainCounts[d.class_id % 3] || 0) + 1; });
+        const countEl = document.getElementById('detectStatCount');
+        const previewEl = document.getElementById('imagePreview');
+        const infoEl = document.getElementById('imageInfo');
+        previewEl.innerHTML = `<img src="${data.image}" alt="检测结果">`;
 
-        document.getElementById('imagePreview').innerHTML = `<img src="${data.image}" alt="检测结果">`;
-        document.getElementById('imageInfo').innerHTML = `
-            <h4>检测结果概览</h4>
-            <div class="result-summary">
-                <div class="summary-box"><div class="num">${data.count}</div><div class="label">检出病害</div></div>
-                <div class="summary-box"><div class="num">${data.size[0]}×${data.size[1]}</div><div class="label">图片尺寸</div></div>
-            </div>
-            <h4 style="margin-top:16px">病害明细</h4>
-            ${data.detections.map((d,i) => {
-                const domainIdx = d.class_id % 3;
-                const clsName = CLASS_NAMES[d.class_id % 8] || '病害';
-                return `
-                <div class="detection-item">
-                    <div class="label">
-                        <span>#${i+1} ${clsName}</span>
-                        <span class="badge">${(d.confidence*100).toFixed(1)}%</span>
-                    </div>
-                    <div class="meta">
-                        <span class="domain-tag ${DOMAIN_COLORS[domainIdx]}">${DOMAIN_NAMES[domainIdx]}</span>
-                        位置: [${d.x1.toFixed(0)}, ${d.y1.toFixed(0)}, ${d.x2.toFixed(0)}, ${d.y2.toFixed(0)}]<br>
-                        ${d.cls_pred !== undefined ? `细分类: ${['正常','病害'][d.cls_pred] || d.cls_pred} (${(d.cls_conf*100).toFixed(1)}%)` : ''}
-                    </div>
-                </div>`;
-            }).join('')}
-        `;
+        if (data.invalid_frame) {
+            if (countEl) countEl.textContent = '无效帧';
+            const reasonMap = {
+                too_dark: '画面过暗', too_bright: '画面过曝或过亮',
+                too_uniform: '画面均匀、缺乏有效纹理', noise_like: '画面呈随机噪点特征',
+            };
+            const reasonText = reasonMap[data.invalid_reason] || data.invalid_reason || '未通过画质检查';
+            infoEl.innerHTML = `
+                <h4 style="color:#dc2626">已拦截无效输入</h4>
+                <div class="result-summary">
+                    <div class="summary-box"><div class="num">无效帧</div><div class="label">${reasonText}</div></div>
+                    <div class="summary-box"><div class="num">${data.size[0]}×${data.size[1]}</div><div class="label">图片尺寸</div></div>
+                </div>
+                <p style="font-size:13px;color:var(--text2);line-height:1.6;margin-top:12px">
+                    该图像未通过 OOD 画质闸门，未送入分类器。此结果表示「无法对画面做有效判断」，不等同于「正常无病害」。
+                </p>`;
+        } else {
+            const isCv = data.backend === 'cv_detector';
+            if (countEl) countEl.textContent = data.has_disease === false ? '未见病害告警' : `${data.count} 项`;
+            const secondBox = isCv
+                ? `<div class="num">${((data.disease_prob || 0) * 100).toFixed(1)}%</div><div class="label">分类器病害概率</div>`
+                : `<div class="num">${data.size[0]}×${data.size[1]}</div><div class="label">图片尺寸</div>`;
+            infoEl.innerHTML = `
+                <h4>检测结果概览</h4>
+                <div class="result-summary">
+                    <div class="summary-box"><div class="num">${data.count}</div><div class="label">告警/标注项</div></div>
+                    <div class="summary-box">${secondBox}</div>
+                </div>
+                ${isCv && data.has_disease === false ? '<p style="font-size:13px;color:var(--text2);margin-top:12px">分类门与 YOLO 均未触发告警；无告警不等于排除所有病害。</p>' : ''}
+                <h4 style="margin-top:16px">结果明细</h4>
+                ${data.detections.length === 0 ? '<p style="font-size:13px;color:var(--text3)">无检测框输出</p>' : data.detections.map((d, i) => {
+                    if (isCv) {
+                        const label = d.label || CLASS_NAMES[d.class_id % 8] || '病害';
+                        const unlocated = label.includes('未定位');
+                        return `
+                        <div class="detection-item">
+                            <div class="label"><span>#${i+1} ${escapeHtml(label)}</span><span class="badge">${(d.confidence*100).toFixed(1)}%</span></div>
+                            <div class="meta">
+                                ${unlocated ? '整图告警提示（YOLO 未给出高置信定位框）' : `位置: [${d.x1.toFixed(0)}, ${d.y1.toFixed(0)}, ${d.x2.toFixed(0)}, ${d.y2.toFixed(0)}]`}
+                            </div>
+                        </div>`;
+                    }
+                    const domainIdx = d.class_id % 3;
+                    return `
+                    <div class="detection-item">
+                        <div class="label"><span>#${i+1} TDDNet 候选区域</span><span class="badge">${(d.confidence*100).toFixed(1)}%</span></div>
+                        <div class="meta">
+                            <span class="domain-tag ${DOMAIN_COLORS[domainIdx]}">${DOMAIN_NAMES[domainIdx]}</span>
+                            位置: [${d.x1.toFixed(0)}, ${d.y1.toFixed(0)}, ${d.x2.toFixed(0)}, ${d.y2.toFixed(0)}]
+                            ${d.cls_pred !== undefined && d.cls_pred >= 0 ? `<br>TLCNet 实验输出类别索引: ${d.cls_pred} (${(d.cls_conf*100).toFixed(1)}%)` : ''}
+                        </div>
+                    </div>`;
+                }).join('')}
+            `;
+        }
         document.getElementById('imageResult').style.display = 'grid';
     } catch(e) {
         alert('检测失败: ' + e.message);
@@ -279,10 +324,10 @@ async function updateCameraDets() {
                 '<div class="empty-state" style="padding:20px"><p style="color:var(--text3);font-size:13px">未检测到病害</p></div>';
         } else {
             document.getElementById('cameraDetList').innerHTML = dets.map((d,i) => {
-                const clsName = CLASS_NAMES[d.class_id % 8] || '病害';
+                const label = d.label || DOMAIN_NAMES[d.class_id % 3] || '病害';
                 return `
                 <div class="detection-item">
-                    <div class="label">#${i+1} ${clsName}</div>
+                    <div class="label">#${i+1} ${escapeHtml(label)}</div>
                     <div class="meta">置信度: ${(d.confidence*100).toFixed(1)}%</div>
                 </div>`;
             }).join('');
@@ -766,10 +811,10 @@ async function downloadWeightsFromUrl() {
             tries++;
             try {
                 const s = await (await fetch('/api/stats')).json();
-                if (s.tddnet_loaded || tries > 20) {
+                if (s.tddnet_loaded || s.cv_detector_loaded || tries > 20) {
                     clearInterval(poll);
                     if (ws) {
-                        ws.textContent = s.tddnet_loaded ? '✅ 权重已加载' : '⚠️ 重启后仍未加载';
+                        ws.textContent = (s.tddnet_loaded || s.cv_detector_loaded) ? '✅ 模型权重已加载' : '⚠️ 重启后仍未检测到可用权重';
                         setTimeout(() => { ws.textContent = ''; }, 5000);
                     }
                 }
@@ -825,9 +870,9 @@ async function uploadWeights() {
             tries++;
             try {
                 const s = await (await fetch('/api/stats')).json();
-                if (s.tddnet_loaded || tries > 20) {
+                if (s.tddnet_loaded || s.cv_detector_loaded || tries > 20) {
                     clearInterval(poll);
-                    status.textContent = s.tddnet_loaded ? '✅ 权重已加载' : '⚠️ 重启后仍未加载';
+                    status.textContent = (s.tddnet_loaded || s.cv_detector_loaded) ? '✅ 模型权重已加载' : '⚠️ 重启后仍未检测到可用权重';
                     setTimeout(() => { status.textContent = ''; }, 4000);
                 }
             } catch (e) {
@@ -840,6 +885,15 @@ async function uploadWeights() {
     } finally {
         input.value = '';
     }
+}
+
+// Lite mode hides training-only UI.
+if (document.body.dataset.appMode === 'lite') {
+    document.querySelectorAll('[data-tab="train"]').forEach(el => { el.style.display = 'none'; });
+    const trainPanel = document.getElementById('panel-train');
+    if (trainPanel) trainPanel.remove();
+    const subtitle = document.querySelector('.subtitle');
+    if (subtitle) subtitle.textContent = '轻量推理与演示版 · CV 双模型后端';
 }
 
 // Initial load
